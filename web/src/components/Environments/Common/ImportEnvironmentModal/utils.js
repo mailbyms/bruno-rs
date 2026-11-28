@@ -2,16 +2,33 @@ import { normalizeEnvName } from 'utils/environments';
 
 export const IMPORT_STEPS = { UPLOAD: 'UPLOAD', REVIEW: 'REVIEW' };
 export const ENV_STATUS = { NEW: 'new', DUPLICATE: 'duplicate', INVALID: 'invalid' };
+export const ENV_FORMAT = { BRUNO: 'bruno', POSTMAN: 'postman', COLLECTION: 'collection' };
+
+export const NON_ENVIRONMENT_ERROR =
+  'This is a collection file, not an environment file. Select a Postman environment file (*.postman_environment.json) or a Bruno environment file.';
 
 export const detectEnvironmentFormat = (data) => {
-  if (data.info && data.info.type === 'bruno-environment') {
-    return 'bruno';
-  } else if (Array.isArray(data)) {
-    return data.some((env) => env.info && env.info.type === 'bruno-environment') ? 'bruno' : 'postman';
-  } else if (data.id && data.values) {
-    return 'postman';
+  if (!data || typeof data !== 'object') {
+    return ENV_FORMAT.BRUNO;
   }
-  return 'bruno';
+  if (data.info && data.info.type === 'bruno-environment') {
+    return ENV_FORMAT.BRUNO;
+  }
+  if (Array.isArray(data)) {
+    return data.some((env) => env.info && env.info.type === 'bruno-environment') ? ENV_FORMAT.BRUNO : ENV_FORMAT.POSTMAN;
+  }
+  // Postman 集合也有 info.name，但没有 info.type；它带的是 item[] 而非 values[]。
+  // 漏判会让它落到 Bruno 分支，最终抛出误导性的 "missing or invalid name"。
+  if (Array.isArray(data.item) || (data.info && data.info._postman_id)) {
+    return ENV_FORMAT.COLLECTION;
+  }
+  if (data._postman_variable_scope === 'environment' || (data.id && Array.isArray(data.values))) {
+    return ENV_FORMAT.POSTMAN;
+  }
+  if (typeof data.name === 'string' && Array.isArray(data.values)) {
+    return ENV_FORMAT.POSTMAN;
+  }
+  return ENV_FORMAT.BRUNO;
 };
 
 export const RESOLUTION_TYPES = {

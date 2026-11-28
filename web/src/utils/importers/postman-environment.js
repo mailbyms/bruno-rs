@@ -10,7 +10,11 @@ const importEnvironment = async (parsedFiles) => {
     for (const parsedFile of parsedFiles) {
       try {
         const environment = postmanToBrunoEnvironment(parsedFile.content);
-        const name = coerceEnvName(environment.name);
+        // 少数 Postman 导出会丢掉顶层 name；此时用文件名兜底，避免整份环境被判废。
+        const fallbackName = (parsedFile.fileName || '')
+          .replace(/\.postman_environment\.json$/i, '')
+          .replace(/\.json$/i, '');
+        const name = coerceEnvName(environment.name) ?? coerceEnvName(fallbackName);
         if (name === null) {
           throw new BrunoError('Invalid environment: missing or invalid name');
         }

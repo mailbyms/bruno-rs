@@ -8,7 +8,9 @@ import { generateCopyName, normalizeEnvName, orderEnvironmentsByInheritance } fr
 import {
   buildReviewItems,
   detectEnvironmentFormat,
+  ENV_FORMAT,
   ENV_STATUS,
+  NON_ENVIRONMENT_ERROR,
   IMPORT_STEPS,
   initialResolutions,
   initialSelection,
@@ -25,7 +27,11 @@ const parseEnvironmentFiles = async (parsedFiles) => {
   for (const file of parsedFiles) {
     try {
       const format = detectEnvironmentFormat(file.content);
-      const result = format === 'postman'
+      if (format === ENV_FORMAT.COLLECTION) {
+        invalid.push({ fileName: file.fileName || 'Unknown', error: NON_ENVIRONMENT_ERROR });
+        continue;
+      }
+      const result = format === ENV_FORMAT.POSTMAN
         ? await importPostmanEnvironment([file])
         : await importBrunoEnvironment([file]);
       valid.push(...result.valid);

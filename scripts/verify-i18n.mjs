@@ -79,7 +79,11 @@ const cases = [
   ['Manage Workspace', '管理工作区'],
   ['Client certificates', '客户端证书'],
   ['Create Mock server', '新建 Mock 服务端'],
-  ['Create mock server', '新建 Mock 服务端']
+  ['Create mock server', '新建 Mock 服务端'],
+  ['This is a collection file, not an environment file. Select a Postman environment file (*.postman_environment.json) or a Bruno environment file.',
+    '这是集合文件，不是环境文件。请选择 Postman 环境文件（*.postman_environment.json）或 Bruno 环境文件。'],
+  ['PHMECS.postman_collection.json', 'PHMECS.postman_collection.json'],
+  ['PHMECS.postman_environment.json', 'PHMECS.postman_environment.json']
 ];
 
 let failed = 0;

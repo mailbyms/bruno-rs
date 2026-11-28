@@ -1,11 +1,43 @@
 import { coerceEnvColor } from 'utils/environments';
 import {
   buildReviewItems,
+  detectEnvironmentFormat,
+  ENV_FORMAT,
   ENV_STATUS,
   initialResolutions,
   initialSelection,
+  NON_ENVIRONMENT_ERROR,
   RESOLUTION_TYPES
 } from './utils';
+
+describe('detectEnvironmentFormat', () => {
+  it('accepts a Postman environment with an id and values', () => {
+    const data = { id: 'env-1', name: 'dev', values: [{ key: 'url', value: 'http://localhost' }] };
+
+    expect(detectEnvironmentFormat(data)).toBe(ENV_FORMAT.POSTMAN);
+  });
+
+  it('accepts a Postman environment without an id when the scope is marked', () => {
+    const data = { name: 'dev', values: [], _postman_variable_scope: 'environment' };
+
+    expect(detectEnvironmentFormat(data)).toBe(ENV_FORMAT.POSTMAN);
+  });
+
+  it('rejects a Postman collection with a precise format instead of treating it as a Bruno environment', () => {
+    const data = {
+      info: { name: 'dev', schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json' },
+      item: [{ name: 'login', request: { url: 'http://localhost/login' } }]
+    };
+
+    expect(detectEnvironmentFormat(data)).toBe(ENV_FORMAT.COLLECTION);
+    expect(NON_ENVIRONMENT_ERROR).toMatch(/collection file, not an environment file/);
+  });
+
+  it('keeps Bruno environment exports on the Bruno path', () => {
+    expect(detectEnvironmentFormat({ info: { type: 'bruno-environment' }, environments: [] })).toBe(ENV_FORMAT.BRUNO);
+    expect(detectEnvironmentFormat({ name: 'dev', variables: [] })).toBe(ENV_FORMAT.BRUNO);
+  });
+});
 
 describe('coerceEnvColor', () => {
   it.each([

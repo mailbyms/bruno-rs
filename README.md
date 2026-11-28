@@ -302,6 +302,10 @@ cargo test -p bruno-core              # 57 个测试（38 单测 + 6 核心 + 7 
 - **导入必须复用 `persist::save_request_file`**：它同时负责 body/auth/runtime/settings 的映射；
   自写 YAML 拼接会漏掉脚本、断言与 multipart，并可能写出 `null`。
   另外导入产出的 item 同样要满足「文件夹无 `request`、请求无 `items`」，否则侧栏只显示一行。
+- **环境导入要先区分文件类型**：Postman 集合也有 `info.name` 却没有 `info.type`，
+  `detectEnvironmentFormat` 漏判会把它丢给 Bruno 环境校验，报出误导性的
+  `Invalid environment: missing or invalid name`。已增加 `collection` 分支并给出明确提示；
+  环境名缺失时再从 `*.postman_environment.json` 文件名兜底。
 - **持锁期间不许调用会再次加锁的方法**。`mount_collection` 里写成
   `state.collections.lock().unwrap().get(uid).cloned().or_else(|| state.mount(..))` 时，
   `mount()` 内部会再锁 `collections` → 自死锁，表现是「点集合永远转圈、应用半死」。

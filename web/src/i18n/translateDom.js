@@ -76,6 +76,8 @@ const PHRASES = {
   'Create environment': '新建环境',
   'Import Environment': '导入环境',
   'Import environment': '导入环境',
+  'This is a collection file, not an environment file. Select a Postman environment file (*.postman_environment.json) or a Bruno environment file.':
+    '这是集合文件，不是环境文件。请选择 Postman 环境文件（*.postman_environment.json）或 Bruno 环境文件。',
   'Export environment': '导出环境',
   'Copy Environment': '复制环境',
   'Active environment': '当前环境',
@@ -660,6 +662,9 @@ export function translateString(text) {
   if (typeof text !== 'string') return text;
   const trimmed = text.trim();
   if (!trimmed || !/[A-Za-z]/.test(trimmed)) return text;
+  // 文件名/路径不是界面文案；逐词翻译会把 PHMECS.postman_collection.json
+  // 变成 PHMECS.postman_集合.json，让用户误以为选错了文件。
+  if (/^[^\s/\\]+\.(json|ya?ml|bru|txt|log|csv|xml|pdf)$/i.test(trimmed)) return text;
   for (const [re, replacement] of COUNT_PATTERNS) {
     if (re.test(trimmed)) return text.replace(trimmed, trimmed.replace(re, replacement));
   }
