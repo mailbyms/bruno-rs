@@ -191,6 +191,61 @@ async fn script_mutates_request_and_tests_report() {
 }
 
 #[tokio::test]
+async fn postman_pm_scripts_affect_request_and_tests() {
+    let server = MockServer::start();
+    let item = json!({
+        "name": "pm-scripted",
+        "type": "http-request",
+        "request": {
+            "method": "GET",
+            "url": format!("{}/{{{{path}}}}", server.url("")),
+            "headers": [],
+            "body": { "mode": "none" },
+            "script": { "req": "pm.environment.set('path', 'pmpath'); pm.set('tag', 'pm1');" },
+            "tests": "pm.test('status 200', function(){ pm.expect(pm.response.code).to.equal(200); }); pm.test('env var', function(){ pm.expect(pm.environment.get('path')).to.equal('pmpath'); });"
+        }
+    });
+    let response = execute_request(input(item, &temp_dir("pm-script").to_string_lossy())).await.unwrap();
+    assert_eq!(response.status, 200);
+    assert_eq!(server.requests()[0].path, "/pmpath");
+    assert_eq!(response.runtime_variables.get("path").map(String::as_str), Some("pmpath"));
+    assert_eq!(response.runtime_variables.get("tag").map(String::as_str), Some("pm1"));
+    assert_eq!(response.test_results.len(), 2);
+    assert!(response.test_results.iter().all(|t| t.status == "pass"), "{:?}", response.test_results);
+}
+
+#[tokio::test]
+async fn imported_postman_query_is_sent_only_once() {
+    let server = MockServer::start();
+    let raw = format!("{}/orders?limit=10&page=2", server.url(""));
+    let collection = json!({
+        "info": { "name": "Imported", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json" },
+        "item": [{
+            "name": "List Orders",
+            "request": {
+                "method": "GET",
+                "url": {
+                    "raw": raw,
+                    "query": [
+                        { "key": "limit", "value": "10" },
+                        { "key": "page", "value": "2" }
+                    ]
+                }
+            }
+        }]
+    });
+    let converted = bruno_core::postman_to_bruno(&collection).expect("convert");
+    let item = converted["collection"]["items"][0].clone();
+
+    let response = execute_request(input(item, &temp_dir("import-query").to_string_lossy()))
+        .await
+        .expect("send");
+    assert_eq!(response.status, 200);
+    let path = &server.requests()[0].path;
+    assert_eq!(path, "/orders?limit=10&page=2", "query 不应重复追加：{path}");
+}
+
+#[tokio::test]
 async fn digest_auth_retries_with_challenge() {
     let server = MockServer::start();
     let item = json!({

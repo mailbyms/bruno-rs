@@ -5,7 +5,7 @@
 //! - item 树（文件夹 / 请求）、header、query / path 参数
 //! - body：raw(json/xml/text)、urlencoded、formdata、file、graphql
 //! - auth：basic / bearer / apikey / digest / awsv4 / ntlm / oauth2（部分）/ none
-//! - 事件脚本：prerequest → script.req，test → tests（`pm.*` 做常见映射）
+//! - 事件脚本：prerequest → script.req，test → tests（原样保留 `pm.*`，由脚本运行时直接执行）
 //! - 集合变量、集合级 auth 与脚本
 //!
 //! 不追求 100% 复刻原版：无法映射的项统一记入 `issues`，由前端提示用户。
@@ -148,8 +148,10 @@ fn convert_request(node: &J, seq: i64, issues: &mut Vec<J>) -> J {
                 continue;
             }
             params.push(json!({
+                "uid": new_uid(),
                 "name": key,
                 "value": v.get("value").and_then(|x| x.as_str()).unwrap_or(""),
+                "description": text_of(v.get("description")).unwrap_or_default(),
                 "type": "path",
                 "enabled": v.get("disabled").and_then(|x| x.as_bool()) != Some(true)
             }));
@@ -203,15 +205,40 @@ fn node_name(node: &J, fallback: &str) -> String {
 // URL / header
 // ---------------------------------------------------------------------------
 
-/// 返回 (不含 query 的 url, params)。query 统一放进 params，避免发送时重复。
+/// 返回 (url, params)。
+///
+/// 与 Bruno 官方转换器保持一致：`url` 保留 Postman raw URL 里的 query，
+/// 同时把 query 拆成 `params` 供参数表编辑（前端编辑参数时会同步回 URL）。
+/// 发送时 Runner 见 URL 已带 query 就不再追加 params，避免重复。
 fn convert_url(url: &J, issues: &mut Vec<J>) -> (String, Vec<J>) {
     let mut params = Vec::new();
+
+    if let Some(query) = url.get("query").and_then(|v| v.as_array()) {
+        for q in query {
+            let Some(key) = q.get("key").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            if key.is_empty() {
+                continue;
+            }
+            params.push(json!({
+                "uid": new_uid(),
+                "name": key,
+                "value": q.get("value").and_then(|v| v.as_str()).unwrap_or(""),
+                "description": text_of(q.get("description")).unwrap_or_default(),
+                "type": "query",
+                "enabled": q.get("disabled").and_then(|v| v.as_bool()) != Some(true)
+            }));
+        }
+    }
 
     let raw = match url {
         J::String(s) => s.clone(),
         J::Object(_) => {
-            let raw = url.get("raw").and_then(|v| v.as_str()).map(|s| s.to_string());
-            raw.unwrap_or_else(|| {
+            if let Some(raw) = url.get("raw").and_then(|v| v.as_str()) {
+                raw.to_string()
+            } else {
+                // raw 缺失时按 host/path 拼回，并把 query 数组补到 URL 上
                 let host = url
                     .get("host")
                     .and_then(|v| v.as_array())
@@ -223,57 +250,56 @@ fn convert_url(url: &J, issues: &mut Vec<J>) -> (String, Vec<J>) {
                     .map(|arr| join_strs(arr))
                     .unwrap_or_default();
                 let protocol = url.get("protocol").and_then(|v| v.as_str()).unwrap_or("https");
-                if path.is_empty() {
+                let mut base = if path.is_empty() {
                     format!("{protocol}://{host}")
                 } else {
                     format!("{protocol}://{host}/{path}")
+                };
+                let query = params
+                    .iter()
+                    .map(|p| {
+                        format!(
+                            "{}={}",
+                            p.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+                            p.get("value").and_then(|v| v.as_str()).unwrap_or("")
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("&");
+                if !query.is_empty() {
+                    base.push('?');
+                    base.push_str(&query);
                 }
-            })
+                base
+            }
         }
         _ => String::new(),
     };
 
-    if let Some(query) = url.get("query").and_then(|v| v.as_array()) {
-        for q in query {
-            let Some(key) = q.get("key").and_then(|v| v.as_str()) else {
-                continue;
-            };
-            if key.is_empty() {
-                continue;
-            }
-            params.push(json!({
-                "name": key,
-                "value": q.get("value").and_then(|v| v.as_str()).unwrap_or(""),
-                "type": "query",
-                "enabled": q.get("disabled").and_then(|v| v.as_bool()) != Some(true)
-            }));
-        }
-    }
-
-    let mut base = raw;
-    if let Some(pos) = base.find('?') {
-        // url.query 缺失时，把 raw 里的 query 拆出来，避免重复
+    // raw 里有 query 但 url.query 数组缺失时，补出 params（不改动 raw）
+    if let Some(pos) = raw.find('?') {
         if params.is_empty() {
-            let query = base[pos + 1..].to_string();
+            let query = raw[pos + 1..].to_string();
             for pair in query.split('&') {
                 if pair.is_empty() {
                     continue;
                 }
                 let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
                 params.push(json!({
+                    "uid": new_uid(),
                     "name": urldecode(k),
                     "value": urldecode(v),
+                    "description": "",
                     "type": "query",
                     "enabled": true
                 }));
             }
         }
-        base.truncate(pos);
     }
-    if base.is_empty() {
+    if raw.is_empty() {
         issues.push(issue("request.url", "URL 为空", None));
     }
-    (base, params)
+    (raw, params)
 }
 
 fn join_strs(arr: &[J]) -> String {
@@ -642,57 +668,21 @@ fn convert_events(value: Option<&J>, issues: &mut Vec<J>) -> (String, String) {
         if code.trim().is_empty() {
             continue;
         }
-        let translated = translate_pm_script(&code);
+        // 保留原始 Postman 语法：脚本运行时提供 pm.* 兼容层，不再翻译成 Bruno API。
         match listen {
-            "prerequest" => pre.push(translated),
-            "test" => tests.push(translated),
+            "prerequest" => pre.push(code),
+            "test" => tests.push(code),
             other => {
                 issues.push(issue(
                     "event",
                     &format!("未识别的 Postman 事件监听器：{other}（已按 test 处理）"),
                     None,
                 ));
-                tests.push(translated);
+                tests.push(code);
             }
         }
     }
-    let pre_code = pre.join("\n");
-    let test_code = tests.join("\n");
-    if pre_code.contains("pm.") || test_code.contains("pm.") {
-        issues.push(issue(
-            "event",
-            "脚本里仍有未映射的 pm.* 调用，需要手工调整后才能运行",
-            None,
-        ));
-    }
-    (pre_code, test_code)
-}
-
-/// `pm.*` 常见调用 → Bruno 脚本 API。只做文本级替换，复杂用法留给用户。
-pub fn translate_pm_script(code: &str) -> String {
-    let mut out = code.to_string();
-    let rules: &[(&str, &str)] = &[
-        ("pm.response.code", "res.getStatus()"),
-        ("pm.response.status", "res.getStatusText()"),
-        ("pm.response.responseTime", "res.getResponseTime()"),
-        ("pm.response.text()", "res.getBodyText()"),
-        ("pm.response.json()", "res.getBody()"),
-        ("pm.response.headers.get(", "res.getHeader("),
-        ("pm.environment.set(", "bru.setVar("),
-        ("pm.environment.get(", "bru.getVar("),
-        ("pm.collectionVariables.set(", "bru.setVar("),
-        ("pm.collectionVariables.get(", "bru.getVar("),
-        ("pm.variables.set(", "bru.setVar("),
-        ("pm.variables.get(", "bru.getVar("),
-        ("pm.expect(", "expect("),
-        ("pm.test(", "test("),
-        ("pm.sendRequest(", "bru.sendRequest("),
-        ("pm.iterationData.get(", "bru.getVar("),
-    ];
-    for (from, to) in rules {
-        out = out.replace(from, to);
-    }
-    out
+    (pre.join("\n"), tests.join("\n"))
 }
 
 fn issue(path: &str, message: &str, source: Option<&str>) -> J {
@@ -804,12 +794,14 @@ mod tests {
         assert_eq!(list["type"], "http-request");
         assert!(list.get("items").is_none());
         let req = &list["request"];
-        assert_eq!(req["url"], "{{baseUrl}}/orders");
+        // 与 Bruno 官方转换器一致：URL 保留 raw 里的 query，params 同时用于参数表
+        assert_eq!(req["url"], "{{baseUrl}}/orders?limit=10&page=2");
         assert_eq!(req["params"].as_array().unwrap().len(), 2);
+        assert!(!req["params"][0]["uid"].as_str().unwrap_or("").is_empty());
         assert_eq!(req["params"][1]["enabled"], false);
         assert_eq!(req["headers"][1]["enabled"], false);
-        assert!(req["tests"].as_str().unwrap().contains("test('ok'"));
-        assert!(req["tests"].as_str().unwrap().contains("res.getStatus()"));
+        assert!(req["tests"].as_str().unwrap().contains("pm.test('ok'"));
+        assert!(req["tests"].as_str().unwrap().contains("pm.expect(pm.response.code)"));
 
         let create = &c["items"][1]["request"];
         assert_eq!(create["body"]["mode"], "json");
@@ -826,22 +818,31 @@ mod tests {
     }
 
     #[test]
-    fn splits_query_from_raw_url() {
+    fn keeps_query_in_url_and_returns_params() {
         let mut issues = Vec::new();
         let (url, params) = convert_url(&json!("http://x.dev/a?b=1&c=hello%20world"), &mut issues);
-        assert_eq!(url, "http://x.dev/a");
+        assert_eq!(url, "http://x.dev/a?b=1&c=hello%20world");
         assert_eq!(params.len(), 2);
+        assert_eq!(params[0]["name"], "b");
         assert_eq!(params[1]["value"], "hello world");
     }
 
     #[test]
-    fn translates_common_pm_calls() {
-        let code = translate_pm_script(
-            "pm.test('a', () => pm.expect(pm.response.code).to.equal(200)); pm.environment.set('x','1');",
-        );
-        assert!(code.contains("test('a'"));
-        assert!(code.contains("expect(res.getStatus())"));
-        assert!(code.contains("bru.setVar('x','1')"));
-        assert!(!code.contains("pm."));
+    fn preserves_pm_scripts_on_import() {
+        let mut issues = Vec::new();
+        let events = json!([{
+            "listen": "test",
+            "script": { "exec": [
+                "pm.test('a', () => pm.expect(pm.response.code).to.equal(200));",
+                "pm.environment.set('x','1');"
+            ] }
+        }]);
+        let (pre, tests) = convert_events(Some(&events), &mut issues);
+        assert!(pre.is_empty());
+        assert!(tests.contains("pm.test('a'"));
+        assert!(tests.contains("pm.expect(pm.response.code)"));
+        assert!(tests.contains("pm.environment.set('x','1')"));
+        assert!(!tests.contains("bru."), "{tests}");
+        assert!(issues.is_empty(), "{:?}", issues);
     }
 }

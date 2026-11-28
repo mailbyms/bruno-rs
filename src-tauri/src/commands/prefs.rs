@@ -4,11 +4,19 @@
 
 use crate::state::AppState;
 use serde_json::{json, Value as J};
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 
 #[tauri::command]
 pub fn get_preferences(state: State<'_, AppState>) -> J {
     state.preferences.lock().unwrap().clone()
+}
+
+/// 菜单「偏好设置」：前端 invoke 后由 Rust 回推 main:open-preferences，
+/// 与 useIpcEvents 中已有的监听器对齐（快捷键路径则直接 addTab）。
+#[tauri::command]
+pub fn open_preferences(app: tauri::AppHandle) -> Result<(), String> {
+    app.emit("main:open-preferences", ())
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

@@ -117,6 +117,7 @@ pub fn run() {
             commands::env::save_global_environment_extends,
             commands::env::update_global_environment_color,
             // 偏好 / 快照 / 窗口
+            commands::prefs::open_preferences,
             commands::prefs::get_preferences,
             commands::prefs::save_preferences,
             commands::prefs::snapshot_get,

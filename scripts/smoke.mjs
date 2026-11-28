@@ -59,7 +59,7 @@ if (!rows.some((r) => /GET|POST|PUT|DELETE|PATCH/.test(r))) fail(`集合树里�
 
 // 2. 没有请求编辑区就点第一个请求行（启动后默认落在工作区 Overview）
 const hasSend = async () =>
-  Boolean(await ev("Boolean([...document.querySelectorAll('button')].find((x) => x.innerText.trim() === 'Send'))"));
+  Boolean(await ev("Boolean([...document.querySelectorAll('button')].find((x) => ['Send', '发送'].includes(x.innerText.trim())))"));
 if (!(await hasSend())) {
   const pos = JSON.parse(
     (await ev(`(() => {
@@ -78,7 +78,7 @@ if (!(await hasSend())) {
 
 // 3. 点 Send
 const sendPos = await ev(`(() => {
-  const b = [...document.querySelectorAll('button')].find((x) => x.innerText.trim() === 'Send');
+  const b = [...document.querySelectorAll('button')].find((x) => ['Send', '发送'].includes(x.innerText.trim()));
   if (!b) return null;
   const c = b.getBoundingClientRect();
   return JSON.stringify({ x: c.x + c.width / 2, y: c.y + c.height / 2 });

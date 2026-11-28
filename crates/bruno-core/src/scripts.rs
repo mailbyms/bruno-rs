@@ -1,14 +1,13 @@
-//! QuickJS 脚本运行时（对齐 Bruno 的 quickjs 路径）。
+//! QuickJS 脚本运行时（面向 Postman 兼容语法）。
 //!
-//! 支持 Bruno 脚本的常用子集：
-//! - `bru.getVar/setVar/hasVar/deleteVar/getEnvVar/setEnvVar/interpolate/cwd`
-//! - `req.getUrl/setUrl/getMethod/setMethod/getHeaders/setHeader/getBody/setBody`
-//! - `res.getStatus/getStatusText/getBody/getBodyText/getHeaders/getResponseTime`
-//! - `test(name, fn)` + chai 风格 `expect(...)`（equal/eql/include/a/property/lengthOf/
-//!   above/least/below/most/match/true/false/ok/null/undefined/empty/status，支持 `.not`）
-//! - `console.log/info/warn/error`（写入日志，不回显到宿主 stdout）
+//! 优先支持 Postman 沙箱：
+//! - `pm.environment/globals/collectionVariables/variables` 的 set/get/has/unset/clear
+//! - `pm.set/get`（`pm.variables` 的简写）、`postman.setEnvironmentVariable` 等旧版函数
+//! - `pm.test` / `pm.expect`、`pm.response.{code,status,text,json(),headers,time}`
+//! - `pm.request.{url,method,headers,body}`、`pm.info.*`
 //!
-//! 每个阶段使用独立 Context，变量通过 JSON 进出，避免同名 `const` 冲突。
+//! Bruno 风格的 `bru.*` / `req.*` / `res.*` / `test` / `expect` 仍保留，
+//! 历史脚本不会失效。每个阶段使用独立 Context，变量通过 JSON 进出。
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value as J;
@@ -206,6 +205,144 @@ const PRELUDE: &str = r#"
     getResponseTime: () => resImpl.duration || 0,
     getSize: () => resImpl.size || 0,
   };
+  // ---- Postman 兼容层 ----------------------------------------------------
+  // 用户只需要写 pm.*；bru.*/req.*/res.* 仍保留，供历史脚本继续使用。
+  const scopeVars = {
+    environment: Object.assign({}, input.environmentVars || {}),
+    globals: Object.assign({}, input.globalVars || {}),
+    collection: Object.assign({}, input.collectionVars || {}),
+    variables: Object.assign({}, vars),
+  };
+  const setScopeVar = (scope, key, value) => {
+    const name = String(key);
+    const text = typeof value === 'string' ? value : fmt(value);
+    scopeVars[scope][name] = text;
+    // 同时写进 vars/outVars：同一请求内的 {{name}} 与后续请求都能立即拿到。
+    vars[name] = text;
+    outVars[name] = text;
+    if (scope === 'environment') envVars[name] = text;
+    return text;
+  };
+  const getScopeVar = (scope, key) => {
+    const name = String(key);
+    if (Object.prototype.hasOwnProperty.call(scopeVars[scope], name)) return scopeVars[scope][name];
+    return vars[name];
+  };
+  const makeScope = (scope) => ({
+    set: (key, value) => setScopeVar(scope, key, value),
+    get: (key) => getScopeVar(scope, key),
+    has: (key) => {
+      const name = String(key);
+      return Object.prototype.hasOwnProperty.call(scopeVars[scope], name)
+        || Object.prototype.hasOwnProperty.call(vars, name);
+    },
+    unset: (key) => {
+      const name = String(key);
+      delete scopeVars[scope][name];
+      delete vars[name];
+      delete outVars[name];
+    },
+    clear: () => { scopeVars[scope] = {}; },
+    toJSON: () => Object.assign({}, scopeVars[scope]),
+  });
+  const makeHeaders = (all, get) => ({
+    all: all,
+    get: get,
+    has: (name) => get(name) !== undefined,
+    toJSON: () => {
+      const o = {};
+      all().forEach((h) => { o[h.key || h.name] = h.value; });
+      return o;
+    },
+  });
+  const resHeaderGet = (name) => {
+    const h = resImpl.headers || {};
+    const key = Object.keys(h).find((x) => x.toLowerCase() === String(name).toLowerCase());
+    return key ? h[key] : undefined;
+  };
+  const pmResponse = {
+    code: resImpl.status,
+    status: resImpl.statusText || String(resImpl.status || ''),
+    statusText: resImpl.statusText || '',
+    text: bodyText(),
+    body: bodyText(),
+    time: resImpl.duration || 0,
+    responseTime: resImpl.duration || 0,
+    size: resImpl.size || 0,
+    headers: makeHeaders(
+      () => Object.keys(resImpl.headers || {}).map((key) => ({ key: key, value: resImpl.headers[key] })),
+      resHeaderGet
+    ),
+    header: resHeaderGet,
+    json: bodyValue,
+    to: {
+      have: {
+        status: (code) => expect(resImpl.status).to.equal(code),
+        header: function (name, value) {
+          const actual = resHeaderGet(name);
+          if (arguments.length > 1) expect(actual).to.equal(value);
+          else expect(actual).to.not.equal(undefined);
+        },
+        body: (snippet) => expect(bodyText()).to.include(snippet),
+        json: (value) => expect(bodyValue()).to.eql(value),
+      },
+    },
+  };
+  const requestInfo = input.requestInfo || {};
+  const requestBodyText = () => {
+    const b = reqImpl.body;
+    if (!b) return '';
+    if (b.mode && b[b.mode] !== undefined) return typeof b[b.mode] === 'string' ? b[b.mode] : JSON.stringify(b[b.mode]);
+    return '';
+  };
+  const pmRequest = {
+    url: {
+      raw: reqImpl.url || '',
+      toString: () => String(reqImpl.url || ''),
+    },
+    method: reqImpl.method || 'GET',
+    headers: makeHeaders(
+      () => (reqImpl.headers || []).filter((h) => h.enabled !== false).map((h) => ({ key: h.name, value: h.value })),
+      (name) => {
+        const h = (reqImpl.headers || []).find((x) => String(x.name).toLowerCase() === String(name).toLowerCase());
+        return h ? h.value : undefined;
+      }
+    ),
+    body: {
+      mode: (reqImpl.body && reqImpl.body.mode) || 'none',
+      raw: requestBodyText(),
+      json: () => JSON.parse(requestBodyText()),
+    },
+  };
+  globalThis.pm = {
+    environment: makeScope('environment'),
+    globals: makeScope('globals'),
+    collectionVariables: makeScope('collection'),
+    variables: makeScope('variables'),
+    // 用户口语里的 pm.set(key, value)：等价于 pm.variables.set
+    set: (key, value) => setScopeVar('variables', key, value),
+    get: (key) => getScopeVar('variables', key),
+    test: globalThis.test,
+    expect: globalThis.expect,
+    response: pmResponse,
+    request: pmRequest,
+    execution: { variables: makeScope('variables') },
+    info: {
+      requestName: requestInfo.name || '',
+      requestId: requestInfo.uid || requestInfo.requestId || '',
+      eventName: input.eventName || '',
+      iteration: 1,
+    },
+  };
+  // Postman 旧版全局函数（v1 语法）也一并兼容
+  globalThis.postman = {
+    setEnvironmentVariable: (k, v) => setScopeVar('environment', k, v),
+    getEnvironmentVariable: (k) => getScopeVar('environment', k),
+    setGlobalVariable: (k, v) => setScopeVar('globals', k, v),
+    getGlobalVariable: (k) => getScopeVar('globals', k),
+    setVariable: (k, v) => setScopeVar('variables', k, v),
+    getVariable: (k) => getScopeVar('variables', k),
+  };
   globalThis.__brs = {
     result: () => ({
       request: reqImpl,
@@ -370,6 +507,52 @@ mod tests {
         assert_eq!(out.tests.iter().filter(|t| t.status == "pass").count(), 2);
         assert_eq!(out.tests.iter().filter(|t| t.status == "fail").count(), 1);
         assert!(out.logs.iter().any(|l| l.contains("hello")));
+    }
+
+    #[test]
+    fn postman_pm_api_is_supported() {
+        let input = serde_json::json!({
+            "request": {
+                "url": "http://x.dev/a",
+                "method": "POST",
+                "headers": [{"name": "X-A", "value": "1", "enabled": true}],
+                "body": {"mode": "json", "json": "{\"a\":1}"}
+            },
+            "response": {
+                "status": 200,
+                "statusText": "OK",
+                "data": "{\"token\":\"abc\"}",
+                "bodyText": "{\"token\":\"abc\"}",
+                "headers": {"Content-Type": "application/json"},
+                "duration": 7
+            },
+            "vars": {"base": "v0"},
+            "environmentVars": {"base": "env0"},
+            "collectionVars": {"coll": "c0"},
+            "eventName": "test"
+        });
+        let code = r#"
+            pm.environment.set('base', 'env1');
+            pm.set('local', 1);
+            pm.globals.set('g', 'g1');
+            pm.test('status is 200', function () {
+                pm.expect(pm.response.code).to.equal(200);
+            });
+            pm.test('token is abc', function () {
+                pm.expect(pm.response.json().token).to.equal('abc');
+            });
+            pm.response.to.have.status(200);
+            pm.expect(pm.environment.get('base')).to.equal('env1');
+            pm.expect(pm.request.method).to.equal('POST');
+        "#;
+        let out = run_script(code, &input).unwrap();
+        assert!(out.errors.is_empty(), "{:?}", out.errors);
+        assert_eq!(out.vars.get("base").map(String::as_str), Some("env1"));
+        assert_eq!(out.vars.get("local").map(String::as_str), Some("1"));
+        assert_eq!(out.vars.get("g").map(String::as_str), Some("g1"));
+        assert_eq!(out.env_vars.get("base").map(String::as_str), Some("env1"));
+        assert_eq!(out.tests.len(), 2);
+        assert!(out.tests.iter().all(|t| t.status == "pass"), "{:?}", out.tests);
     }
 
     #[test]

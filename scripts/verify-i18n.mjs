@@ -1,0 +1,98 @@
+// 底部 Devtools 面板翻译回归：直接加载 translateDom.js 测 translateString，
+// 不需要启动应用。用法：node scripts/verify-i18n.mjs
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const src = fs.readFileSync(path.join(root, 'web/src/i18n/translateDom.js'), 'utf8');
+const { translateString } = await import(
+  `data:text/javascript;base64,${Buffer.from(src).toString('base64')}`
+);
+
+const cases = [
+  ['Console', '控制台'],
+  ['Network', '网络'],
+  ['Performance', '性能'],
+  ['Terminal', '终端'],
+  ['No logs to display', '暂无日志'],
+  ['Logs will appear here as your application runs', '应用运行时，日志将显示在此处'],
+  ['Filter by Type', '按类型筛选'],
+  ['Filter logs by type', '按类型筛选日志'],
+  ['Clear all logs', '清除所有日志'],
+  ['Close console', '关闭控制台'],
+  ['Sessions', '会话'],
+  ['New Terminal Session', '新建终端会话'],
+  ['No active sessions', '暂无活动会话'],
+  ['No terminal session selected', '未选择终端会话'],
+  ['Total CPU usage', '总 CPU 使用率'],
+  ['Current memory usage', '当前内存使用量'],
+  ['Process runtime', '进程运行时长'],
+  ['View:', '视图：'],
+  ['Cumulative (All Processes)', '累计（所有进程）'],
+  // 二元选项里的 no 仍应是「否」；句子里的 no 不再误译成「否」
+  ['No', '否'],
+  ['No Environment', '无环境'],
+  // UI 审计补齐
+  ['More actions', '更多操作'],
+  ['Add new API Spec', '新建 API 规范'],
+  ['No API Specs found.', '暂无 API 规范'],
+  ['Connect to Git', '连接到 Git'],
+  ['Reveal in File Explorer', '在文件资源管理器中显示'],
+  ['Open in Terminal', '在终端中打开'],
+  ['Switch to File Mode', '切换到文件模式'],
+  ['Safe Mode', '安全模式'],
+  ['Ready to get started?', '准备好开始了吗？'],
+  ['Assert', '断言'],
+  ['collection environment', '个集合环境'],
+  ['requests in collection', '个集合请求'],
+  ['global environment', '全局环境'],
+  ['Best Practices', '最佳实践'],
+  ['Include request/response examples', '包含请求/响应示例'],
+  ['Themes', '主题'],
+  ['Code Editor Font', '代码编辑器字体'],
+  ['Separate hosts with commas. Wildcards are supported.', '用逗号分隔主机，支持通配符。'],
+  ['Reopen Last Closed Tab', '重新打开最近关闭的标签页'],
+  ['Beta Features', '测试版功能'],
+  ['No mock servers yet.', '暂无 Mock 服务'],
+  ['No cookies found', '暂无 Cookie'],
+  ['Requests will appear here as you make API calls', '发送 API 请求后，请求将显示在此处'],
+  ['Generate Docs', '生成文档'],
+  ['Client Certificates', '客户端证书'],
+  ['Proto Files (', 'Proto 文件（'],
+  ['Import Paths (', '导入路径（'],
+  ['Set defaults for new requests and the environment this collection opens with.', '为新请求以及此集合打开时使用的环境设置默认值。'],
+  ['Selected by default for new requests.', '默认选中，用于新建请求。'],
+  ['request', '个请求'],
+  ['in collection', ''],
+  ['9 requests in collection', '9 个集合请求'],
+  ['0 collection environments', '0 个集合环境'],
+  ['SSL/TLS Certificate Verification', 'SSL/TLS 证书验证'],
+  ['Auto Save', '自动保存'],
+  ['Font Size', '字体大小'],
+  ['System Proxy', '系统代理'],
+  ['Show password', '显示密码'],
+  ['Close All Tabs', '关闭全部标签页'],
+  ['Search Sidebar', '搜索侧栏'],
+  ['Reset Zoom', '重置缩放'],
+  ['View docs', '查看文档'],
+  ['Manage Workspace', '管理工作区'],
+  ['Client certificates', '客户端证书'],
+  ['Create Mock server', '新建 Mock 服务端'],
+  ['Create mock server', '新建 Mock 服务端']
+];
+
+let failed = 0;
+for (const [input, expected] of cases) {
+  const actual = translateString(input);
+  if (actual !== expected) {
+    console.error(`FAIL  ${JSON.stringify(input)} => ${JSON.stringify(actual)}，期望 ${JSON.stringify(expected)}`);
+    failed++;
+  }
+}
+
+if (failed) {
+  console.error(`verify-i18n: ${cases.length - failed}/${cases.length} passed`);
+  process.exit(1);
+}
+console.log(`verify-i18n: ${cases.length}/${cases.length} passed`);

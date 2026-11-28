@@ -117,7 +117,10 @@ for (let i = 0; i < 40; i++) {
 // 1. 打开 Import Collection
 if (!(await clickSel('[data-testid="collections-header-add-menu"]'))) fail('找不到侧栏 add 菜单');
 await sleep(600);
-if (!(await clickText('Import Collection'))) fail('菜单里没有 Import Collection');
+// 中文 UI 下菜单项为「导入集合」
+if (!(await clickText('Import Collection')) && !(await clickText('导入集合'))) {
+  fail('菜单里没有 Import Collection / 导入集合');
+}
 for (let i = 0; i < 30; i++) {
   if (await ev("Boolean(document.querySelector('[data-testid=\"import-collection-modal\"]'))")) break;
   await sleep(200);
@@ -161,7 +164,9 @@ console.log('OK 位置：', LOCATION);
 
 // 4. 点 Import
 await sleep(300);
-if (!(await clickText('Import', 'button'))) fail('找不到 Import 按钮');
+if (!(await clickText('Import', 'button')) && !(await clickText('导入', 'button'))) {
+  fail('找不到 Import / 导入 按钮');
+}
 let done = false;
 for (let i = 0; i < 80; i++) {
   await sleep(300);
@@ -192,7 +197,7 @@ for (let i = 0; i < 30; i++) {
 }
 if (!opened) fail('侧栏找不到 List Orders');
 for (let i = 0; i < 30; i++) {
-  if (await clickText('Send', 'button')) break;
+  if ((await clickText('Send', 'button')) || (await clickText('发送', 'button'))) break;
   await sleep(200);
 }
 let status = null;

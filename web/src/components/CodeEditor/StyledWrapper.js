@@ -36,7 +36,7 @@ const StyledWrapper = styled.div`
     background: ${(props) => props.theme.codemirror.bg};
     border: none;
     font-family: ${(props) => (props.font ? props.font : 'default')};
-    font-size: ${(props) => (props.fontSize ? `${props.fontSize}px` : 'inherit')};
+    font-size: ${(props) => (props.fontSize ? `${props.fontSize}px` : '12px')};
     line-break: anywhere;
     flex: 1 1 0;
     min-height: 0;

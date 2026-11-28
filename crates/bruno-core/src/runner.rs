@@ -279,6 +279,13 @@ pub(crate) fn parse_ui_auth(value: &serde_json::Value) -> Option<Auth> {
 
 fn collect_vars(input: &SendRequestInput) -> Vars {
     let mut layers: Vec<Vars> = Vec::new();
+    // 全局环境变量由前端塞在 collection.globalEnvironmentVariables（选中那个全局环境的变量），
+    // 优先级最低：globalEnv < collection < environment < request < runtime。
+    // 漏掉这一层会让 `{{globalVar}}` 原样留在 URL 里，reqwest 报 "builder error"（相对地址）。
+    // WS / gRPC 走的 net::build_vars 已经有这层，HTTP 必须保持一致。
+    if let Some(global) = input.collection.get("globalEnvironmentVariables") {
+        layers.push(json_vars(Some(global)));
+    }
     if let Some(root) = input.collection.get("root") {
         // 前端集合对象有两种形状：`root.vars.req`（内存集合）与
         // `root.request.vars.req`（main:collection-tree-loaded 的 payload）
@@ -301,6 +308,27 @@ fn collect_vars(input: &SendRequestInput) -> Vars {
         layers.push(json_vars(Some(vars)));
     }
     crate::interpolate::merge_vars(&layers)
+}
+
+/// 给脚本的 pm.* 作用域提供各层原始变量（合并后的 vars 给 pm.variables）。
+fn collection_vars(input: &SendRequestInput) -> Vars {
+    let Some(root) = input.collection.get("root") else {
+        return Vars::new();
+    };
+    let holder = root.get("request").unwrap_or(root);
+    let vars = holder
+        .get("vars")
+        .and_then(|v| v.get("req").or(Some(v)))
+        .or_else(|| holder.get("variables"));
+    json_vars(vars)
+}
+
+fn environment_vars(input: &SendRequestInput) -> Vars {
+    input
+        .environment
+        .as_ref()
+        .map(|env| json_vars(env.get("variables")))
+        .unwrap_or_default()
 }
 
 pub(crate) fn json_vars(value: Option<&serde_json::Value>) -> Vars {
@@ -359,6 +387,17 @@ pub async fn execute_request(input: SendRequestInput) -> anyhow::Result<Executed
     let started = Instant::now();
     let mut vars = collect_vars(&input);
     let base = collection_path(&input);
+    let script_collection_vars = collection_vars(&input);
+    let script_environment_vars = environment_vars(&input);
+    let script_global_vars = input
+        .variables
+        .as_ref()
+        .map(|v| json_vars(Some(v)))
+        .unwrap_or_default();
+    let request_info = serde_json::json!({
+        "name": input.item.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+        "uid": input.item.get("uid").and_then(|v| v.as_str()).unwrap_or(""),
+    });
     let mut item = input.item.clone();
     let mut pre_tests: Vec<ScriptTestResult> = vec![];
     let mut logs: Vec<String> = vec![];
@@ -373,6 +412,11 @@ pub async fn execute_request(input: SendRequestInput) -> anyhow::Result<Executed
             "request": item.get("request").cloned().unwrap_or(serde_json::json!({})),
             "vars": vars,
             "collectionPath": base,
+            "collectionVars": script_collection_vars.clone(),
+            "environmentVars": script_environment_vars.clone(),
+            "globalVars": script_global_vars.clone(),
+            "requestInfo": request_info.clone(),
+            "eventName": "prerequest",
         });
         match run_script(&before_code, &payload) {
             Ok(out) => {
@@ -428,37 +472,46 @@ pub async fn execute_request(input: SendRequestInput) -> anyhow::Result<Executed
         }
     }
 
-    // query 参数（params.type=query）并入 URL
-    if let Some(params) = item
-        .get("request")
-        .and_then(|r| r.get("params"))
-        .and_then(|v| v.as_array())
-    {
-        let pairs: Vec<(String, String)> = params
-            .iter()
-            .filter(|p| p.get("enabled").and_then(|v| v.as_bool()) != Some(false))
-            .filter(|p| p.get("type").and_then(|v| v.as_str()).unwrap_or("query") == "query")
-            .filter_map(|p| {
-                let name = p.get("name").and_then(|v| v.as_str())?;
-                if name.is_empty() {
-                    return None;
+    // query 参数（params.type=query）并入 URL。
+    // Bruno 的 URL 是 query 的 source of truth：导入/编辑参数时前端已把 query 写回 URL，
+    // 此时直接发送，避免重复追加；旧数据（URL 不带 query、参数只在 params 里）仍在此补齐。
+    let has_query_in_url = url
+        .split('#')
+        .next()
+        .unwrap_or("")
+        .contains('?');
+    if !has_query_in_url {
+        if let Some(params) = item
+            .get("request")
+            .and_then(|r| r.get("params"))
+            .and_then(|v| v.as_array())
+        {
+            let pairs: Vec<(String, String)> = params
+                .iter()
+                .filter(|p| p.get("enabled").and_then(|v| v.as_bool()) != Some(false))
+                .filter(|p| p.get("type").and_then(|v| v.as_str()).unwrap_or("query") == "query")
+                .filter_map(|p| {
+                    let name = p.get("name").and_then(|v| v.as_str())?;
+                    if name.is_empty() {
+                        return None;
+                    }
+                    Some((
+                        name.to_string(),
+                        interpolate(p.get("value").and_then(|v| v.as_str()).unwrap_or(""), &vars),
+                    ))
+                })
+                .collect();
+            // 没有参数时不要触碰 URL，否则 url crate 会留下一个空的 `?`
+            if !pairs.is_empty() {
+                let mut parsed = url::Url::parse(&url)?;
+                {
+                    let mut query = parsed.query_pairs_mut();
+                    for (k, v) in &pairs {
+                        query.append_pair(k, v);
+                    }
                 }
-                Some((
-                    name.to_string(),
-                    interpolate(p.get("value").and_then(|v| v.as_str()).unwrap_or(""), &vars),
-                ))
-            })
-            .collect();
-        // 没有参数时不要触碰 URL，否则 url crate 会留下一个空的 `?`
-        if !pairs.is_empty() {
-            let mut parsed = url::Url::parse(&url)?;
-            {
-                let mut query = parsed.query_pairs_mut();
-                for (k, v) in &pairs {
-                    query.append_pair(k, v);
-                }
+                url = parsed.to_string();
             }
-            url = parsed.to_string();
         }
     }
 
@@ -598,7 +651,9 @@ pub async fn execute_request(input: SendRequestInput) -> anyhow::Result<Executed
     // ---------- 发送 ----------
     let mut response = match send_prepared(&client, &prepared, &extra_headers).await {
         Ok(r) => r,
-        Err(e) => return Ok(error_response(&started, e.to_string())),
+        // 用 `{:#}` 带出 source 链：reqwest 的 Display 只有干巴巴的 "builder error"，
+        // 真正的根因（相对 URL / 非法 header / TLS）在 Caused by 里。
+        Err(e) => return Ok(error_response(&started, format!("{e:#}"))),
     };
 
     // digest：401 挑战后重试一次
@@ -615,7 +670,7 @@ pub async fn execute_request(input: SendRequestInput) -> anyhow::Result<Executed
                     retry_headers.push(("authorization".into(), auth_header));
                     match send_prepared(&client, &prepared, &retry_headers).await {
                         Ok(r) => response = r,
-                        Err(e) => return Ok(error_response(&started, e.to_string())),
+                        Err(e) => return Ok(error_response(&started, format!("{e:#}"))),
                     }
                 }
             }
@@ -665,7 +720,17 @@ pub async fn execute_request(input: SendRequestInput) -> anyhow::Result<Executed
 
     let tests_code = script_text(&item, &["tests"]);
     if !tests_code.trim().is_empty() {
-        let payload = serde_json::json!({ "response": response_payload, "vars": vars, "collectionPath": base });
+        let payload = serde_json::json!({
+            "response": response_payload,
+            "request": item.get("request").cloned().unwrap_or(serde_json::json!({})),
+            "vars": vars,
+            "collectionPath": base,
+            "collectionVars": script_collection_vars.clone(),
+            "environmentVars": script_environment_vars.clone(),
+            "globalVars": script_global_vars.clone(),
+            "requestInfo": request_info.clone(),
+            "eventName": "test",
+        });
         match run_script(&tests_code, &payload) {
             Ok(out) => {
                 test_results.extend(out.tests);
@@ -677,7 +742,17 @@ pub async fn execute_request(input: SendRequestInput) -> anyhow::Result<Executed
     }
     let after_code = script_text(&item, &["script", "res"]);
     if !after_code.trim().is_empty() {
-        let payload = serde_json::json!({ "response": response_payload, "vars": vars, "collectionPath": base });
+        let payload = serde_json::json!({
+            "response": response_payload,
+            "request": item.get("request").cloned().unwrap_or(serde_json::json!({})),
+            "vars": vars,
+            "collectionPath": base,
+            "collectionVars": script_collection_vars.clone(),
+            "environmentVars": script_environment_vars.clone(),
+            "globalVars": script_global_vars.clone(),
+            "requestInfo": request_info.clone(),
+            "eventName": "test",
+        });
         match run_script(&after_code, &payload) {
             Ok(out) => {
                 post_tests.extend(out.tests);
@@ -1430,6 +1505,43 @@ pub async fn fetch_oauth2_token_response(cfg: &serde_json::Value) -> anyhow::Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn collect_vars_merges_global_environment_with_correct_priority() {
+        let input = SendRequestInput {
+            item: json!({
+                "request": { "vars": { "req": [
+                    { "name": "token", "value": "request", "enabled": true }
+                ]}}
+            }),
+            collection: json!({
+                "globalEnvironmentVariables": {
+                    "baseUrl": "https://example.com",
+                    "token": "global"
+                },
+                "root": { "request": { "vars": { "req": [
+                    { "name": "token", "value": "collection", "enabled": true }
+                ]}}}
+            }),
+            environment: Some(json!({ "variables": [
+                { "name": "token", "value": "env", "enabled": true }
+            ]})),
+            variables: Some(json!({ "token": "runtime" })),
+            options: None,
+        };
+        let vars = collect_vars(&input);
+        // 全局环境只有它能提供的变量必须出现（{{baseUrl}} 曾是相对 URL → builder error）
+        assert_eq!(vars.get("baseUrl").map(String::as_str), Some("https://example.com"));
+        // 同名时层级覆盖：global < collection < environment < request < runtime
+        assert_eq!(vars.get("token").map(String::as_str), Some("runtime"));
+
+        // 没选集合环境时，全局仍然生效，且集合变量能覆盖全局
+        let no_env = SendRequestInput { environment: None, variables: None, ..input };
+        let vars = collect_vars(&no_env);
+        assert_eq!(vars.get("baseUrl").map(String::as_str), Some("https://example.com"));
+        assert_eq!(vars.get("token").map(String::as_str), Some("request"));
+    }
 
     #[test]
     fn parses_digest_challenge_with_quoted_comma() {

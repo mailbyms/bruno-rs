@@ -12,7 +12,7 @@ const Font = () => {
   const isInitialMount = useRef(true);
 
   const [codeFont, setCodeFont] = useState(get(preferences, 'font.codeFont', 'default'));
-  const [codeFontSize, setCodeFontSize] = useState(get(preferences, 'font.codeFontSize', '13'));
+  const [codeFontSize, setCodeFontSize] = useState(get(preferences, 'font.codeFontSize', '12'));
 
   const handleCodeFontChange = (event) => {
     setCodeFont(event.target.value);

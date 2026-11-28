@@ -77,9 +77,16 @@ for (let i = 0; i < 30; i++) {
 }
 if (!(await ev('Boolean(globalThis.__STORE__)'))) fail('找不到 Redux store');
 
+const CLICK_TEXT_ALIASES = {
+  Send: ['Send', '发送'],
+  'Create Order': ['Create Order', '新建 Order'],
+};
+
 const clickText = async (text, scope = 'button') => {
+  const candidates = CLICK_TEXT_ALIASES[text] || [text];
   const pos = await ev(`(() => {
-    const el = [...document.querySelectorAll('${scope}')].find((e) => e.innerText.trim().includes(${JSON.stringify(text)}));
+    const aliases = ${JSON.stringify(candidates)};
+    const el = [...document.querySelectorAll('${scope}')].find((e) => aliases.some((t) => e.innerText.trim().includes(t)));
     if (!el) return null;
     const r = el.getBoundingClientRect();
     return JSON.stringify({ x: r.x + r.width / 2, y: r.y + r.height / 2 });
@@ -109,7 +116,9 @@ const leaf = folder.items[0];
 if (leaf.type !== 'http-request' || Object.prototype.hasOwnProperty.call(leaf, 'items')) {
   fail(`请求形状不对：${JSON.stringify(leaf).slice(0, 200)}`);
 }
-if (!String(leaf.request.tests).includes('res.getStatus()')) fail('pm.* 脚本没有翻译');
+if (!String(leaf.request.tests).includes('pm.expect(pm.response.code)')) fail('pm.* 脚本没有被原样保留');
+if (!String(leaf.request.url).includes('?limit=2')) fail(`URL 里的 query 丢了：${leaf.request.url}`);
+if (!leaf.request.params?.some((p) => p.name === 'limit')) fail('params 里没有 limit');
 console.log('OK convert：', conv.collection.name, '| items:', conv.collection.items.length, '| issues:', conv.issues.length);
 
 // 2. 落盘

@@ -398,6 +398,7 @@ const COMMAND_MAP = {
   },
 
   // ---- 偏好 / 快照 / 窗口 ----
+  'renderer:open-preferences': { cmd: 'open_preferences', args: () => ({}) },
   'renderer:get-preferences': { cmd: 'get_preferences', args: () => ({}) },
   'renderer:save-preferences': { cmd: 'save_preferences', args: (a) => ({ preferences: a[0] || {} }) },
   'renderer:snapshot:get': { cmd: 'snapshot_get', args: () => ({}) },
@@ -513,6 +514,9 @@ const EMPTY_RESPONSES = {
   'renderer:load-unopenable-workspace-collections': [],
   'renderer:load-workspace-api-specs': [],
   'renderer:load-workspace-apispecs': [],
+  // TerminalTab 在启动时（尤其_devTools 快照把 terminal 设为 activeTab 时）
+  // 会对返回值直接取 .length/.find；终端后端未实现时必须返回空数组。
+  'terminal:list-sessions': [],
 };
 
 const listeners = new Map();
@@ -580,6 +584,7 @@ function registerBridge(eventName) {
 
 const BRIDGED_EVENTS = [
   'main:load-preferences', 'main:load-global-environments', 'main:git-version',
+  'main:open-preferences',
   'main:workspace-opened', 'main:workspaces-ready', 'main:workspace-config-updated',
   'main:collection-opened', 'main:collection-tree-loaded', 'main:collection-tree-updated',
   'main:hydrate-app-with-ui-state-snapshot', 'main:run-request-event',

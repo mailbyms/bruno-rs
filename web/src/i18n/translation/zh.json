@@ -1,0 +1,34 @@
+{
+  "COMMON": {
+    "COLLECTIONS": "集合",
+    "DOCUMENTATION": "文档",
+    "REPORT_ISSUES": "反馈问题",
+    "GITHUB": "GitHub",
+    "DISCORD": "Discord",
+    "TWITTER": "Twitter",
+    "LINKEDIN": "LinkedIn"
+  },
+  "WELCOME": {
+    "ABOUT_BRUNO": "用于探索和测试 API 的开源 IDE",
+    "LINKS": "链接",
+    "CREATE_COLLECTION": "新建集合",
+    "OPEN_COLLECTION": "打开集合",
+    "IMPORT_COLLECTION": "导入集合",
+    "COLLECTION_IMPORT_SUCCESS": "集合导入成功",
+    "COLLECTION_IMPORT_ERROR": "导入集合时出错，请查看日志了解更多信息。",
+    "COLLECTION_OPEN_ERROR": "打开集合时出错",
+    "GLOBAL_SEARCH_TIP_PART1": "随时按",
+    "GLOBAL_SEARCH_TIP_PART2": "（mac）或",
+    "GLOBAL_SEARCH_TIP_PART3": "快速搜索集合、文件夹和请求"
+  },
+  "SUPPORT": {
+    "HELP": "帮助",
+    "COMMUNITY": "社区",
+    "DOCUMENTATION_DESCRIPTION": "指南、参考与示例",
+    "REPORT_ISSUES_DESCRIPTION": "提交缺陷或提出功能建议",
+    "DISCORD_DESCRIPTION": "提问并与团队交流",
+    "GITHUB_DESCRIPTION": "源码、发布与讨论",
+    "TWITTER_DESCRIPTION": "发布公告与更新",
+    "LINKEDIN_DESCRIPTION": "公司动态"
+  }
+}

@@ -80,9 +80,13 @@ for (let i = 0; i < 30; i++) {
 }
 if (!(await ev('Boolean(globalThis.__STORE__)'))) fail('找不到 Redux store');
 
+const CLICK_TEXT_ALIASES = { Send: ['Send', '发送'] };
+
 const clickText = async (text, scope = 'button') => {
+  const candidates = CLICK_TEXT_ALIASES[text] || [text];
   const pos = await ev(`(() => {
-    const el = [...document.querySelectorAll('${scope}')].find((e) => e.innerText.trim().includes(${JSON.stringify(text)}));
+    const aliases = ${JSON.stringify(candidates)};
+    const el = [...document.querySelectorAll('${scope}')].find((e) => aliases.some((t) => e.innerText.trim().includes(t)));
     if (!el) return null;
     const r = el.getBoundingClientRect();
     return JSON.stringify({ x: r.x + r.width / 2, y: r.y + r.height / 2 });

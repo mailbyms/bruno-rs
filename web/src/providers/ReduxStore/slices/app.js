@@ -54,7 +54,8 @@ const initialState = {
       }
     },
     font: {
-      codeFont: 'default'
+      codeFont: 'default',
+      codeFontSize: 12
     },
     general: {
       defaultLocation: ''
@@ -206,7 +207,13 @@ export const appSlice = createSlice({
       state.showManageWorkspacePage = false;
     },
     updatePreferences: (state, action) => {
-      state.preferences = action.payload;
+      state.preferences = action.payload || {};
+      if (!state.preferences.font) {
+        state.preferences.font = {};
+      }
+      if (state.preferences.font.codeFontSize == null) {
+        state.preferences.font.codeFontSize = 12;
+      }
     },
     updateActivePreferencesTab: (state, action) => {
       state.activePreferencesTab = action.payload.tab;

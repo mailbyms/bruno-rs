@@ -59,7 +59,7 @@ export default defineConfig({
     }
   },
   html: {
-    title: 'Bruno'
+    title: 'Bruno RS'
   },
   tools: {
     rspack: {
@@ -74,6 +74,12 @@ export default defineConfig({
       ignoreWarnings: [
         (warning) => warning.message.includes('Critical dependency: the request of a dependency is an expression') && warning?.moduleDescriptor?.name?.includes('flow-parser')
       ],
+      // These bundled CJS deps reference Node globals in browser-only code paths.
+      // Keep the same mocked values as the default ('warn-mock') but drop the warning.
+      node: {
+        __filename: 'mock',
+        __dirname: 'mock',
+      },
       // Add externals configuration to exclude Node.js libraries
       externals: {
         // List specific Node.js modules you want to exclude

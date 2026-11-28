@@ -97,6 +97,9 @@ fn var_to_ui(v: &Y, index: usize, env_seed: &str) -> J {
         "uid": format!("{}{}", stable_uid(&format!("{env_seed}:{name}:{index}")), ""),
         "name": name,
         "value": value,
+        // 上游 environmentSchema 要求每个变量带 `type`，缺了会在点「保存」时
+        // 被 Yup 拦住（ValidationError: type is required），根本到不了 IPC。
+        "type": "text",
         "enabled": !disabled,
         "secret": secret,
     });
@@ -476,6 +479,7 @@ mod tests {
         assert_eq!(created["name"], "local");
         assert!(dir.join("environments/local.yml").is_file());
         assert_eq!(created["variables"][0]["name"], "baseUrl");
+        assert_eq!(created["variables"][0]["type"], "text");
 
         let mut env = created.clone();
         env["variables"] = json!([

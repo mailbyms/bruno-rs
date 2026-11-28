@@ -1,4 +1,6 @@
 import './ipc-shim';
+import './i18n';
+import { initDomTranslation } from './i18n/translateDom';
 import React, { useEffect } from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './pages/index';
@@ -36,6 +38,8 @@ const Main = () => {
     </React.StrictMode>
   );
 };
+
+initDomTranslation();
 
 if (rootElement) {
   const root = ReactDOM.createRoot(rootElement);

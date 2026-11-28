@@ -221,15 +221,27 @@ const FileTab = ({
     }
   };
 
+  const handleDropZoneKeyDown = (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      handleBrowseFiles();
+    }
+  };
+
   return (
     <div className="mb-4">
       <div
+        role="button"
+        tabIndex={0}
+        aria-label="Choose files to import"
+        onClick={handleBrowseFiles}
+        onKeyDown={handleDropZoneKeyDown}
         onDragEnter={handleDrag}
         onDragOver={handleDrag}
         onDragLeave={handleDrag}
         onDrop={handleDrop}
         className={`
-          border-2 border-dashed rounded-lg p-6 transition-colors duration-200
+          border-2 border-dashed rounded-lg p-6 transition-colors duration-200 cursor-pointer
           ${dragActive
       ? 'border-blue-500 bg-blue-50 dark:border-blue-400 dark:bg-blue-900/20'
       : 'border-gray-200 dark:border-gray-700'
@@ -246,15 +258,20 @@ const FileTab = ({
             type="file"
             className="hidden"
             multiple
+            onClick={(e) => e.stopPropagation()}
             onChange={handleFileInputChange}
             accept={acceptedFileTypes.join(',')}
           />
           <p className="text-sm text-gray-600 dark:text-gray-300 mb-2">
             Drop file(s) to import or{' '}
             <button
+              type="button"
               className="underline cursor-pointer"
               data-testid="choose-files-button"
-              onClick={handleBrowseFiles}
+              onClick={(e) => {
+                e.stopPropagation();
+                handleBrowseFiles();
+              }}
               style={{ color: theme.textLink }}
             >
               choose file(s)

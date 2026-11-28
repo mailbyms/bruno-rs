@@ -18,8 +18,11 @@
   未知顶层键、`docs`、未编辑的 settings 键都保留；body 覆盖 json/text/xml/sparql、
   form-urlencoded、multipart-form、file。保存后立即重解析并同步内存索引（`load_request` 返回新值）。
 - **QuickJS 脚本**（`rquickjs`）：`runtime.scripts` 的 before-request / after-response 与 `tests` 全部执行。
-  支持 `bru.*`、`req.*`、`res.*`、`test()`、chai 风格 `expect`（含 `.not`）、`console.*`；
-  `bru.setVar` 增量通过 `runtimeVariables` 回传并合并到 collection，跨请求可用。
+  **优先兼容 Postman 语法**：`pm.environment/globals/collectionVariables/variables.set/get/has/unset`、
+  `pm.set/get`、`pm.test`、`pm.expect`、`pm.response.{code,status,text,json(),headers,time}`、
+  `pm.request.{url,method,headers,body}`、`pm.info.*`，以及旧版 `postman.setEnvironmentVariable`。
+  变量增量通过 `runtimeVariables` 回传并合并到 collection，跨请求可用；
+  历史 `bru.*` / `req.*` / `res.*` / `test()` / `expect()` 仍可用。
 - **认证**：digest（RFC 7616 MD5，401 挑战后重试）、OAuth2（client_credentials / password / refresh_token，
   token 走 header 或 query）、AWS SigV4、WSSE；basic/bearer/apikey 继续可用。UI 的「获取 Token」按钮已接
   `renderer:fetch-oauth2-credentials` / `refresh-oauth2-credentials`。
@@ -161,18 +164,20 @@ Bruno 的 WS / gRPC 面板原本只有前端，后端通道全返回 null。本�
 不需要命令行。后端做两件事：
 
 1. `renderer:convert-postman-to-bruno`（`crates/bruno-core/src/postman.rs`）
-   - item 树、header、query / path 参数（query 从 raw URL 里拆出来，避免发送时重复）
+   - item 树、header、query / path 参数（与 Bruno 官方一致：URL 保留 raw 里的 query，
+     同时拆出 params 供参数表编辑；发送时 URL 已带 query 就不会重复追加）
    - body：raw(json/xml/text)、urlencoded、formdata(text/file)、binary file、graphql（转 JSON 文本）
    - auth：basic / bearer / apikey / digest / awsv4 / ntlm / oauth2(client_credentials 映射)
-   - 脚本：`prerequest` → before-request、`test` → tests，`pm.*` 做常见文本映射
-     （`pm.response.code` → `res.getStatus()`、`pm.expect` → `expect`、`pm.environment.set` → `bru.setVar` 等）
+   - 脚本：`prerequest` → before-request、`test` → tests，**原样保留 `pm.*`**，由脚本运行时直接执行
+     （不再翻译成 Bruno API；`pm.environment.set` / `pm.set` / `pm.expect` 等都能跑）
    - 无法映射的项进 `issues`，前端用现有 toast 提示
 2. `renderer:import-collection`（`crates/bruno-core/src/import.rs`）
    - 在目标目录下建 `<集合名>/`，写 `opencollection.yml`、`folder.yml`、每个请求一个 `.yml`
    - 同名目录/请求自动加 `-2` 后缀；文件名只替换 Windows 非法字符，保留中文
    - 导入后立即挂载并推送 `main:collection-tree-loaded` + `main:workspace-config-updated`，侧栏直接出现
 
-只支持导入成 YAML（`options.format` 被忽略）；Postman 集合里的 `pm.*` 复杂脚本仍需要人工调整。
+只支持导入成 YAML（`options.format` 被忽略）。Postman 脚本不再改写；未实现的沙箱能力
+（如 `pm.sendRequest`、异步 `await`）仍会在 Tests 页签报脚本错误。
 
 ### 运行
 
@@ -217,7 +222,8 @@ node scripts/verify-ws-grpc.mjs       # 里程碑 5：WS 连接/收发/断开 + 
 node scripts/verify-import.mjs        # Postman 导入（IPC 链路：转换 → 落盘 → 发请求）
 node scripts/verify-import-ui.mjs     # Postman 导入（真实 UI：菜单 → 选文件 → Import → 发请求）
 node scripts/probe-startup.mjs        # 启动期控制台错误（应为空）
-cargo test -p bruno-core              # 53 个测试（36 单测 + 6 核心 + 5 集成 + 6 WS/gRPC）
+node scripts/verify-i18n.mjs          # 界面中文化回归（无需启动应用，67 项）
+cargo test -p bruno-core              # 57 个测试（38 单测 + 6 核心 + 7 集成 + 6 WS/gRPC，其中 2 项验证 pm.*）
 ```
 
 `verify-ws-grpc.mjs`（27 项断言）前置：`node scripts/ws-echo-server.mjs` +
@@ -286,6 +292,13 @@ cargo test -p bruno-core              # 53 个测试（36 单测 + 6 核心 + 5 
 - **集合变量有两种形状**：`collection.root.vars.req`（内存集合）与 `collection.root.request.vars.req`
   （`main:collection-tree-loaded` 的 payload）。`runner::collect_vars` 两种都要读，只读一种会让
   `{{baseUrl}}` 这类集合变量永远不插值（导入的 Postman 集合因此全挂）。
+- **HTTP 引擎必须单独合并 `collection.globalEnvironmentVariables`**：前端把「当前选中的全局环境」的变量
+  塞在这个键里（集合环境可以是 `undefined`），`collect_vars` 漏掉它时 `{{globalVar}}` 会原样留在 URL 中，
+  URL 变成相对地址，reqwest 报 `builder error`——表现就是「随便点哪个请求发送都报 builder 错误」。
+  层级必须是 `globalEnv < collection < environment < request < runtime`，与 `net::build_vars`（WS/gRPC）
+  保持一致；同名变量由后层覆盖。
+- **reqwest 错误别用 `e.to_string()`**：它的 Display 只有 `builder error`，真正原因在 source 链
+  （相对 URL / 非法 header / 证书域名不匹配）。`error_response` 里用 `format!("{e:#}")` 输出完整链。
 - **导入必须复用 `persist::save_request_file`**：它同时负责 body/auth/runtime/settings 的映射；
   自写 YAML 拼接会漏掉脚本、断言与 multipart，并可能写出 `null`。
   另外导入产出的 item 同样要满足「文件夹无 `request`、请求无 `items`」，否则侧栏只显示一行。
@@ -306,6 +319,14 @@ cargo test -p bruno-core              # 53 个测试（36 单测 + 6 核心 + 5 
 - **`MenuDropdown` 的菜单项 DOM 是 `data-testid="<父 testId>-<item.id>"`**（`role="menuitem"` 只在开启
   键盘导航后才出现）。新增菜单项必须给 `id` 才能被自动化定位；脚本里打开菜单要
   连发 `pointerdown/mousedown/pointerup/mouseup/click`（tippy 只认 pointer 系列事件）。
+- **界面中文化的 `PHRASES` 键必须是原始英文串**，不能写已经被逐词翻过的中英混排结果
+  （例如要写 `SSL/TLS Certificate Verification`，不能写 `SSL/TLS 证书 Verification`），
+  否则精确匹配永远不命中。
+- **`translateDom.js` 的 `walk(root)` 必须先 `handleElement(root)`**：`TreeWalker` 从 root 的第一个
+  子节点开始，动态插入的按钮自身的 `title` 会被漏掉（曾导致「More actions」一直不翻）。
+- **带数量的整句走 `COUNT_PATTERNS`**：`9 requests in collection` / `0 collection environments`
+  这类数字与文字同处一个文本节点的句子，靠逐词表只会得到「9 请求 in 集合」。
+  React 拆出的尾部复数 `s` 由 `handleTextNode` 在前一节点已是中文时吞掉，不影响性能面板的 `0s`。
 - **WS / gRPC 的 `payload.request` 是整个 item**（可能带 `draft`），真正的请求细节在
   `item.draft.request` / `item.request`，连接 id 用 `item.uid`。直接把它当 request 读 `request.url`
   会永远拿到空值（前端 `startWsConnection` 传的就是 `item.draft || item`）。
@@ -325,14 +346,15 @@ cargo test -p bruno-core              # 53 个测试（36 单测 + 6 核心 + 5 
 
 ### 已知范围（尚未覆盖）
 
-- **脚本**：无 `require` / `pm.*` / `Buffer` / 异步 `await`；不支持 `bru.runRequest`、`bru.sendRequest`。
+- **脚本**：提供 Postman `pm.*` 兼容子集与旧版 `postman.*`，但不做真正的 Postman SDK 全量复刻：
+  无 `require` / `Buffer` / 异步 `await`；`pm.sendRequest`、`bru.runRequest`、`bru.sendRequest` 未实现。
   脚本错误会作为一条失败 test 显示，不中断请求。
 - **认证**：NTLM、OAuth1、Akamai EdgeGrid 仍是占位；OAuth2 的 authorization_code / implicit
   需要浏览器回调，未接；AWSv4 的 multipart 请求体使用 `UNSIGNED-PAYLOAD`。
 - **请求体**：GraphQL body 未处理；file 请求体只发送选中的第一条。
 - **导入**：只支持 Postman 集合（`.json`）与 Bruno / OpenCollection 集合 zip；Postman 环境文件
   （`.postman_environment.json`）、Insomnia / OpenAPI / WSDL 导入未接；`preserveScripts` 选项被忽略
-  （脚本始终保留并做 `pm.*` 翻译）。
+  （脚本始终原样保留）。
 - **Cookie**：`SameSite` 只存不发；不带 `Path` 的 cookie 默认按 `/` 处理；不做 public-suffix 校验。
 - **文件监听**：轮询（0.7s）而非 inotify，超大集合（上万文件）会偏耗 CPU；工作区目录（`workspace.yml`）未监听。
 - **WebSocket / gRPC**：连接、收发、断开、方法枚举、示例消息都已接上，但只有 HTTP 才跑脚本与断言
@@ -378,6 +400,7 @@ cargo test -p bruno-core              # 53 个测试（36 单测 + 6 核心 + 5 
 | `renderer:add-cookie` / `modify-cookie` / `delete-cookie` / `delete-cookies-for-domain` | `commands/cookie.rs` |
 | `renderer:get-parsed-cookie` / `create-cookie-string` | `get_parsed_cookie` / `create_cookie_string` |
 | `renderer:get-preferences` / `save-preferences` | 同名 command |
+| `renderer:open-preferences` | `open_preferences`（回推 `main:open-preferences`） |
 | `renderer:snapshot:*` | `snapshot_get` / `snapshot_save` / `snapshot_clear` / `snapshot_get_tabs` |
 | `renderer:snapshot:get-collection` / `-get-sidebar` | `snapshot_get_collection` / `snapshot_get_sidebar` |
 | `renderer:update-ui-state-snapshot` | `snapshot_update_ui_state` |
@@ -408,7 +431,8 @@ cargo test -p bruno-core              # 53 个测试（36 单测 + 6 核心 + 5 
 | `grpc:generate-sample-message` / `generate-grpcurl` | 同名 command |
 
 主→渲染事件名完全一致：`main:collection-opened`、`main:collection-tree-loaded`、`main:load-preferences`、
-`main:workspace-opened`、`main:workspace-config-updated`、`main:app-loaded`、`main:hydrate-app-with-ui-state-snapshot`。
+`main:open-preferences`、`main:workspace-opened`、`main:workspace-config-updated`、`main:app-loaded`、
+`main:hydrate-app-with-ui-state-snapshot`。
 
 WS / gRPC 的事件同样沿用原版名字。payload 统一是三元组数组 `[requestId, collectionUid, eventData]`
 （shim 会展开成 `handler(requestId, collectionUid, eventData)`），`requestId` 就是 `item.uid`：
