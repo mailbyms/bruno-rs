@@ -126,6 +126,52 @@ struct PartSpec {
     file: Option<(Vec<u8>, String, String)>, // bytes, filename, content-type
 }
 
+/// 浅合并：`overlay` 的同名键覆盖 `base`（对齐前端 `{ ...base, ...overlay }`）。
+fn shallow_overlay(base: Option<&serde_json::Value>, overlay: &serde_json::Value) -> serde_json::Value {
+    let mut merged = base.and_then(|b| b.as_object()).cloned().unwrap_or_default();
+    if let Some(o) = overlay.as_object() {
+        for (k, v) in o {
+            merged.insert(k.clone(), v.clone());
+        }
+    }
+    serde_json::Value::Object(merged)
+}
+
+/// 把前端「未保存的编辑」(`draft`) 叠到正式字段上。
+///
+/// Bruno 前端的所有编辑都先进 draft，用户按 Ctrl+S 才写回 `request`/`root`：
+/// 请求项是 `item.draft.request`（draft 是整份 item 的克隆），
+/// 文件夹是 `folder.draft`（root 形状），集合是 `collection.draft.root`。
+/// 后端只读 `request`/`root` 就会拿到**上一次保存的旧值**——表现是
+/// 「认证方式下拉已经选了 Bearer / token 已填，发出去的请求却没有 Authorization」，
+/// 改 header、body、query、变量也一样不生效。入口统一合并一次，后续只看生效结构。
+fn merge_draft(node: &serde_json::Value) -> serde_json::Value {
+    let Some(src) = node.as_object() else {
+        return node.clone();
+    };
+    let mut out = node.clone();
+    if let Some(draft) = src.get("draft").filter(|d| d.is_object()) {
+        if src.contains_key("root") {
+            // 文件夹：draft 本身就是 root；集合：draft.root 才是根的 draft
+            let root_draft = draft.get("root").unwrap_or(draft);
+            let merged = shallow_overlay(src.get("root"), root_draft);
+            out["root"] = merged;
+        } else if let Some(req_draft) = draft.get("request") {
+            // 请求项：draft 是整份 item 的克隆，request 直接覆盖
+            out["request"] = shallow_overlay(src.get("request"), req_draft);
+            for key in ["settings", "app"] {
+                if let Some(v) = draft.get(key) {
+                    out[key] = v.clone();
+                }
+            }
+        }
+    }
+    if let Some(items) = src.get("items").and_then(|v| v.as_array()) {
+        out["items"] = serde_json::Value::Array(items.iter().map(merge_draft).collect());
+    }
+    out
+}
+
 fn parse_item_request(item: &serde_json::Value) -> anyhow::Result<HttpRequest> {
     let raw = item.get("request").ok_or_else(|| anyhow::anyhow!("item 缺少 request"))?;
     let method = raw.get("method").and_then(|v| v.as_str()).unwrap_or("GET").to_string();
@@ -277,6 +323,86 @@ pub(crate) fn parse_ui_auth(value: &serde_json::Value) -> Option<Auth> {
     Some(Auth::Typed(typed))
 }
 
+/// 读取节点上 UI 形状的 auth：请求节点是 `request.auth`，
+/// 文件夹/集合根是 `root.request.auth`（见 collection.rs 的 normalize_defaults）。
+fn node_ui_auth<'a>(node: &'a serde_json::Value) -> Option<&'a serde_json::Value> {
+    node.get("request")
+        .and_then(|r| r.get("auth"))
+        .or_else(|| {
+            node.get("root")
+                .and_then(|r| r.get("request"))
+                .and_then(|r| r.get("auth"))
+        })
+        .or_else(|| node.get("auth"))
+}
+
+/// 按 uid 在集合树里找链路：成功后 `trail` 是从集合到 item 的祖先链（末项是 item 自身）。
+fn collect_item_trail<'a>(
+    items: &'a [serde_json::Value],
+    uid: &str,
+    trail: &mut Vec<&'a serde_json::Value>,
+) -> bool {
+    for node in items {
+        trail.push(node);
+        if node.get("uid").and_then(|v| v.as_str()) == Some(uid) {
+            return true;
+        }
+        if let Some(children) = node.get("items").and_then(|v| v.as_array()) {
+            if collect_item_trail(children, uid, trail) {
+                return true;
+            }
+        }
+        trail.pop();
+    }
+    false
+}
+
+/// `auth: inherit` 的后端解析，语义对齐前端 `utils/auth.js#getEffectiveAuthSource`：
+/// 由深到浅取第一个声明了具体认证的祖先文件夹，都没有就回落到集合根认证。
+fn inherited_auth(item: &serde_json::Value, collection: &serde_json::Value) -> Option<Auth> {
+    let uid = item.get("uid").and_then(|v| v.as_str()).unwrap_or("");
+    let mut trail: Vec<&serde_json::Value> = Vec::new();
+    let found = !uid.is_empty()
+        && collection
+            .get("items")
+            .and_then(|v| v.as_array())
+            .map(|items| collect_item_trail(items, uid, &mut trail))
+            .unwrap_or(false);
+    if found {
+        // trail 末位是 item 自身，跳过它只看祖先文件夹
+        for node in trail.iter().rev().skip(1) {
+            if node.get("type").and_then(|v| v.as_str()) != Some("folder") {
+                continue;
+            }
+            let Some(auth) = node_ui_auth(node) else { continue };
+            match parse_ui_auth(auth) {
+                // 文件夹自己也是 inherit / none：继续往上找
+                None | Some(Auth::Inherit(_)) => continue,
+                other => return other,
+            }
+        }
+    }
+    let root_auth = collection.get("root").and_then(node_ui_auth)?;
+    match parse_ui_auth(root_auth) {
+        // 集合根也是 inherit 就真的没有可继承的认证，按无认证处理（避免自引用死循环）
+        None | Some(Auth::Inherit(_)) => None,
+        other => other,
+    }
+}
+
+/// 把 `auth: inherit` 换成上游实际生效的认证；非 inherit 原样保留。
+fn resolve_inherited_auth(
+    req: &mut HttpRequest,
+    item: &serde_json::Value,
+    collection: &serde_json::Value,
+) {
+    let Some(http) = req.http.as_mut() else { return };
+    if !matches!(http.auth, Some(Auth::Inherit(_))) {
+        return;
+    }
+    http.auth = inherited_auth(item, collection);
+}
+
 fn collect_vars(input: &SendRequestInput) -> Vars {
     let mut layers: Vec<Vars> = Vec::new();
     // 全局环境变量由前端塞在 collection.globalEnvironmentVariables（选中那个全局环境的变量），
@@ -383,7 +509,10 @@ fn collection_path(input: &SendRequestInput) -> String {
         .unwrap_or_default()
 }
 
-pub async fn execute_request(input: SendRequestInput) -> anyhow::Result<ExecutedResponse> {
+pub async fn execute_request(mut input: SendRequestInput) -> anyhow::Result<ExecutedResponse> {
+    // 前端把未保存的编辑放在 draft 里；先合并，否则认证/头/body/参数全是旧值。
+    input.item = merge_draft(&input.item);
+    input.collection = merge_draft(&input.collection);
     let started = Instant::now();
     let mut vars = collect_vars(&input);
     let base = collection_path(&input);
@@ -442,7 +571,10 @@ pub async fn execute_request(input: SendRequestInput) -> anyhow::Result<Executed
     }
 
     // ---------- 解析 + 插值 ----------
-    let req = parse_item_request(&item)?;
+    let mut req = parse_item_request(&item)?;
+    // `auth: inherit` 只在前端做了展示解析（utils/auth.js），后端必须自己再走一遍：
+    // 否则界面显示“继承自集合的 Bearer Token”，实际发出的请求却不带 Authorization，服务端 401。
+    resolve_inherited_auth(&mut req, &item, &input.collection);
     let http = req.http.as_ref().ok_or_else(|| anyhow::anyhow!("请求缺少 http 段"))?;
     let method = http.method.clone().unwrap_or_else(|| "GET".into()).to_uppercase();
     let mut url = interpolate(http.url.as_deref().unwrap_or(""), &vars);
@@ -1541,6 +1673,164 @@ mod tests {
         let vars = collect_vars(&no_env);
         assert_eq!(vars.get("baseUrl").map(String::as_str), Some("https://example.com"));
         assert_eq!(vars.get("token").map(String::as_str), Some("request"));
+    }
+
+    #[test]
+    fn inherit_auth_resolves_nearest_folder_then_falls_back_to_collection() {
+        // 集合根是 bearer；f1 自己声明 basic；f2 也是 inherit（应继续往上）；
+        // f3 声明 none（等于没声明，也必须继续往上）。r1/r2/r3 都是 inherit。
+        let collection = json!({
+            "root": { "request": { "auth": {
+                "mode": "bearer", "bearer": { "token": "{{root_token}}" }
+            } } },
+            "items": [
+                { "uid": "f1", "type": "folder",
+                  "root": { "request": { "auth": {
+                      "mode": "basic", "basic": { "username": "u", "password": "p" }
+                  } } },
+                  "items": [
+                      { "uid": "r1", "type": "http-request", "request": { "auth": { "mode": "inherit" } } }
+                  ] },
+                { "uid": "f2", "type": "folder",
+                  "root": { "request": { "auth": { "mode": "inherit" } } },
+                  "items": [
+                      { "uid": "r2", "type": "http-request", "request": { "auth": { "mode": "inherit" } } }
+                  ] },
+                { "uid": "f3", "type": "folder",
+                  "root": { "request": { "auth": { "mode": "none" } } },
+                  "items": [
+                      { "uid": "r3", "type": "http-request", "request": { "auth": { "mode": "inherit" } } }
+                  ] }
+            ]
+        });
+        let inherit_item = |uid: &str| {
+            json!({ "uid": uid, "request": { "auth": { "mode": "inherit" } } })
+        };
+        // 最近的文件夹有具体认证 → 用它
+        assert!(matches!(
+            inherited_auth(&inherit_item("r1"), &collection),
+            Some(Auth::Typed(AuthTyped::Basic { .. }))
+        ));
+        // 中间的文件夹都是 inherit → 回落到集合根
+        assert!(matches!(
+            inherited_auth(&inherit_item("r2"), &collection),
+            Some(Auth::Typed(AuthTyped::Bearer { .. }))
+        ));
+        // mode: none 不算“具体认证”，同样回落
+        assert!(matches!(
+            inherited_auth(&inherit_item("r3"), &collection),
+            Some(Auth::Typed(AuthTyped::Bearer { .. }))
+        ));
+    }
+
+    #[test]
+    fn inherit_auth_returns_none_when_collection_root_has_no_auth() {
+        // uid 不在树里（草稿/未保存）也要能回落到集合根，而不是报错或直接放弃
+        let collection = json!({
+            "root": { "request": { "auth": { "mode": "none" } } },
+            "items": []
+        });
+        let item = json!({ "uid": "missing", "request": { "auth": { "mode": "inherit" } } });
+        assert!(inherited_auth(&item, &collection).is_none());
+    }
+
+    #[test]
+    fn inherit_auth_keeps_concrete_auth_untouched() {
+        let collection = json!({ "root": { "request": { "auth": {
+            "mode": "bearer", "bearer": { "token": "root" }
+        } } } });
+        let mut req = parse_item_request(&json!({
+            "request": { "method": "GET", "url": "https://example.com", "auth": {
+                "mode": "apikey", "apikey": { "key": "X-Key", "value": "v", "placement": "header" }
+            } }
+        }))
+        .unwrap();
+        resolve_inherited_auth(&mut req, &json!({ "uid": "r" }), &collection);
+        assert!(matches!(
+            req.http.unwrap().auth,
+            Some(Auth::Typed(AuthTyped::ApiKey { .. }))
+        ));
+    }
+
+    #[test]
+    fn draft_edits_override_saved_request() {
+        // 前端编辑只落 draft：认证、body、header 都必须以 draft 为准，
+        // 否则「界面上选了 Bearer / 改了 body」发出去还是旧值。
+        let item = json!({
+            "uid": "r1",
+            "type": "http-request",
+            "request": {
+                "method": "GET",
+                "url": "https://example.com",
+                "headers": [{ "name": "x-old", "value": "1" }],
+                "body": { "mode": "none" },
+                "auth": { "mode": "none" }
+            },
+            "draft": {
+                "request": {
+                    "method": "GET",
+                    "url": "https://example.com",
+                    "headers": [{ "name": "x-new", "value": "2" }],
+                    "body": { "mode": "json", "json": "{\"a\":1}" },
+                    "auth": { "mode": "bearer", "bearer": { "token": "draft-token" } }
+                }
+            }
+        });
+        let merged = merge_draft(&item);
+        let req = parse_item_request(&merged).unwrap();
+        match req.http.unwrap().auth {
+            Some(Auth::Typed(AuthTyped::Bearer { token })) => {
+                assert_eq!(token.as_deref(), Some("draft-token"));
+            }
+            other => panic!("draft 的认证没生效：{other:?}"),
+        }
+        assert_eq!(merged["request"]["body"]["mode"], "json");
+        assert_eq!(merged["request"]["headers"][0]["name"], "x-new");
+    }
+
+    #[test]
+    fn folder_and_collection_drafts_are_visible_to_inherit() {
+        // 文件夹 draft 是 root 形状、集合 draft 挂在 draft.root 下；
+        // 两者未保存时也必须能被 inherit 解析读到。
+        let collection = json!({
+            "root": { "request": { "auth": { "mode": "none" } } },
+            "draft": { "root": { "request": { "auth": {
+                "mode": "bearer", "bearer": { "token": "root-draft" }
+            } } } },
+            "items": [{
+                "uid": "f1", "type": "folder",
+                "root": { "request": { "auth": { "mode": "none" } } },
+                "draft": { "request": { "auth": {
+                    "mode": "basic", "basic": { "username": "u", "password": "p" }
+                } } },
+                "items": [{ "uid": "r1", "type": "http-request" }]
+            }]
+        });
+        let merged_collection = merge_draft(&collection);
+        let item = merge_draft(&json!({
+            "uid": "r1", "type": "http-request",
+            "request": { "auth": { "mode": "none" } },
+            "draft": { "request": { "auth": { "mode": "inherit" } } }
+        }));
+        assert!(matches!(
+            inherited_auth(&item, &merged_collection),
+            Some(Auth::Typed(AuthTyped::Basic { .. }))
+        ));
+
+        // 文件夹未声明认证时回落到集合根的 draft
+        let merged_collection = merge_draft(&json!({
+            "root": { "request": { "auth": { "mode": "none" } } },
+            "draft": { "root": { "request": { "auth": {
+                "mode": "bearer", "bearer": { "token": "root-draft" }
+            } } } },
+            "items": [{ "uid": "f1", "type": "folder", "root": {}, "items": [
+                { "uid": "r1", "type": "http-request" }
+            ] }]
+        }));
+        assert!(matches!(
+            inherited_auth(&item, &merged_collection),
+            Some(Auth::Typed(AuthTyped::Bearer { .. }))
+        ));
     }
 
     #[test]

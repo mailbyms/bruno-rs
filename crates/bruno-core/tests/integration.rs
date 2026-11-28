@@ -271,6 +271,99 @@ async fn digest_auth_retries_with_challenge() {
 }
 
 #[tokio::test]
+async fn inherited_auth_from_collection_is_sent() {
+    // 复现：「认证方式选继承」时界面显示集合里的 Bearer，但请求不带 Authorization → 401。
+    let server = MockServer::start();
+    let item = json!({
+        "uid": "req-1",
+        "name": "inherited",
+        "type": "http-request",
+        "request": {
+            "method": "GET",
+            "url": server.url("/echo"),
+            "headers": [],
+            "body": { "mode": "none" },
+            "auth": { "mode": "inherit" }
+        }
+    });
+    let collection = json!({
+        "pathname": temp_dir("inherit").to_string_lossy(),
+        "root": { "request": { "auth": {
+            "mode": "bearer", "bearer": { "token": "{{token}}" }
+        } } },
+        // 文件夹自身也是 inherit，必须继续上溯到集合根
+        "items": [
+            { "uid": "f1", "type": "folder",
+              "root": { "request": { "auth": { "mode": "inherit" } } },
+              "items": [ { "uid": "req-1", "type": "http-request" } ] }
+        ]
+    });
+    let response = execute_request(SendRequestInput {
+        item,
+        collection,
+        environment: None,
+        variables: Some(json!({ "token": "abc123" })),
+        options: None,
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(response.status, 200);
+    assert_eq!(server.requests()[0].header("authorization"), "Bearer abc123");
+    // 响应概览 / Timeline / 底部网络面板都读 requestSent.headers，必须能列出这个头
+    let sent = response.request_sent["headers"].as_array().cloned().unwrap_or_default();
+    assert!(
+        sent.iter().any(|h| h["name"] == "authorization" && h["value"] == "Bearer abc123"),
+        "requestSent.headers 缺少 Authorization：{sent:?}"
+    );
+}
+
+#[tokio::test]
+async fn draft_only_auth_edits_are_sent() {
+    // 复现：界面里把认证方式切成 Bearer 并填了 token（还在 draft，未保存），
+    // 发送后服务端却收不到 Authorization。
+    let server = MockServer::start();
+    let item = json!({
+        "uid": "req-draft",
+        "name": "draft-bearer",
+        "type": "http-request",
+        "request": {
+            "method": "GET",
+            "url": server.url("/echo"),
+            "headers": [],
+            "body": { "mode": "none" },
+            "auth": { "mode": "none" }
+        },
+        "draft": {
+            "request": {
+                "method": "GET",
+                "url": server.url("/echo"),
+                "headers": [],
+                "body": { "mode": "none" },
+                "auth": { "mode": "bearer", "bearer": { "token": "{{token}}" } }
+            }
+        }
+    });
+    let response = execute_request(SendRequestInput {
+        item,
+        collection: json!({ "pathname": temp_dir("draft").to_string_lossy() }),
+        environment: None,
+        variables: Some(json!({ "token": "draft123" })),
+        options: None,
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(response.status, 200);
+    assert_eq!(server.requests()[0].header("authorization"), "Bearer draft123");
+    let sent = response.request_sent["headers"].as_array().cloned().unwrap_or_default();
+    assert!(
+        sent.iter().any(|h| h["name"] == "authorization" && h["value"] == "Bearer draft123"),
+        "requestSent.headers 缺少 Authorization：{sent:?}"
+    );
+}
+
+#[tokio::test]
 async fn oauth2_client_credentials_attaches_bearer() {
     let server = MockServer::start();
     let item = json!({

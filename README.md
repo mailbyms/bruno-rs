@@ -297,6 +297,21 @@ cargo test -p bruno-core              # 57 个测试（38 单测 + 6 核心 + 7 
   URL 变成相对地址，reqwest 报 `builder error`——表现就是「随便点哪个请求发送都报 builder 错误」。
   层级必须是 `globalEnv < collection < environment < request < runtime`，与 `net::build_vars`（WS/gRPC）
   保持一致；同名变量由后层覆盖。
+- **后端只读 `request` 就会丢掉用户刚改的一切（draft 陷阱，最坑的一个）**：前端把所有编辑
+  先写进 `draft`，用户按 Ctrl+S 才回写 `request`/`root`——请求项是 `item.draft.request`
+  （draft 是整份 item 的克隆），文件夹是 `folder.draft`（root 形状），集合是 `collection.draft.root`。
+  后端直接读 `item.request` 拿到的是「上一次保存的旧值」，表现是「认证方式已切成 Bearer、token 也填了，
+  发出去却没有 Authorization」（basic/apikey/digest 全都一样），改 header / body / query / 请求级变量
+  同样不生效；还会连带影响 inherit 解析（`draft` 里的祖先认证读不到）。
+  `runner::merge_draft` 在 `execute_request` 入口把 item 与 collection（含祖先文件夹）的 draft 浅合并一次，
+  之后所有逻辑只看「当前生效」结构；WS/gRPC 侧 `ws.rs` / `grpc.rs` 本来就自己取 `draft`，行为保持一致。
+- **`auth: inherit` 后端必须自己解析**：前端 `utils/auth.js` 只负责「界面显示继承自哪个层级」，
+  真正发请求的 `runner` 拿到的是 `{mode:"inherit"}`。不解析就会出现「界面显示继承的 Bearer Token，
+  实际请求不带 Authorization，服务端 401」，且 Timeline / 网络面板因为没有这个头而显示「无请求头」。
+  `runner::resolve_inherited_auth` 按 uid 在 `collection.items` 里找到祖先链，由深到浅取第一个
+  声明了具体认证（非 `none`/`inherit`）的**文件夹**，都没有才回落 `collection.root.request.auth`
+  ——与前端 `getEffectiveAuthSource` 语义一致，文件夹节点读 `root.request.auth`、请求节点读 `request.auth`。
+  注意 inherit 解析要在 `merge_draft` **之后**做，否则读到的还是未编辑前的祖先认证。
 - **reqwest 错误别用 `e.to_string()`**：它的 Display 只有 `builder error`，真正原因在 source 链
   （相对 URL / 非法 header / 证书域名不匹配）。`error_response` 里用 `format!("{e:#}")` 输出完整链。
 - **导入必须复用 `persist::save_request_file`**：它同时负责 body/auth/runtime/settings 的映射；
@@ -331,6 +346,16 @@ cargo test -p bruno-core              # 57 个测试（38 单测 + 6 核心 + 7 
 - **带数量的整句走 `COUNT_PATTERNS`**：`9 requests in collection` / `0 collection environments`
   这类数字与文字同处一个文本节点的句子，靠逐词表只会得到「9 请求 in 集合」。
   React 拆出的尾部复数 `s` 由 `handleTextNode` 在前一节点已是中文时吞掉，不影响性能面板的 `0s`。
+- **翻译层不能把缓存原文当成 React 的最新值**：React 会复用文本节点（例如认证方式从
+  `No Auth` 改成 `Basic Auth`），若 `handleTextNode` 继续用 `sourceOf` 里的旧原文，
+  MutationObserver 会把刚更新的内容又写回旧译文，表现为「选了认证方式但不立即更新，
+  切到别的页面再回来才变」。当前 DOM 内容与上次写入的译文不同时，必须以当前内容为新原文；
+  `handleElement` 的属性翻译同理。
+- **翻译层必须放过数据型文本**：域名（`token.sensenova.cn`）、IP、URL 路径、文件路径
+  （`C:/opt/.../collection`）都会被逐词表命中（`token` → 令牌、`collection` → 集合），
+  看起来像「域名/路径被改了」。`translateString` 在这些形状上直接返回原文，`byWords` 另外跳过
+  夹在 `字母.字母` 之间的词；`request` 单复数只在紧跟数字时才当量词（「个请求」），
+  时间线徽标里的 `request` 仍翻「请求」。
 - **WS / gRPC 的 `payload.request` 是整个 item**（可能带 `draft`），真正的请求细节在
   `item.draft.request` / `item.request`，连接 id 用 `item.uid`。直接把它当 request 读 `request.url`
   会永远拿到空值（前端 `startWsConnection` 传的就是 `item.draft || item`）。
