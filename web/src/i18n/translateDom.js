@@ -410,6 +410,7 @@ const PHRASES = {
   'global environment': '全局环境',
   'Assert': '断言',
   'Bulk Edit': '批量编辑',
+  'Timeline': '时间线',
   'New Transient Request': '新建临时请求',
   // 动态复数的文本节点：{count} + " collection environment" + "s"
   'collection environment': '个集合环境',
@@ -638,7 +639,16 @@ const shouldSkip = (node) => {
 
 function byWords(text) {
   let hit = false;
-  const out = text.replace(/[A-Za-z][A-Za-z'-]*/g, (word) => {
+  // 词夹在「字母.字母」中间时属于域名片段（token.sensenova.cn），不能翻。
+  const inDomain = (whole, offset, word) => {
+    const before = whole[offset - 1];
+    const after = whole[offset + word.length];
+    const dotBefore = before === '.' && /[A-Za-z0-9]/.test(whole[offset - 2] || '');
+    const dotAfter = after === '.' && /[A-Za-z0-9]/.test(whole[offset + word.length + 1] || '');
+    return dotBefore || dotAfter;
+  };
+  const out = text.replace(/[A-Za-z][A-Za-z'-]*/g, (word, offset, whole) => {
+    if (inDomain(whole, offset, word)) return word;
     const zh = WORDS[word.toLowerCase()];
     if (!zh) return word;
     hit = true;
@@ -658,6 +668,11 @@ const COUNT_PATTERNS = [
   [/^(\d+)\s+global\s+environments?$/, '$1 个全局环境']
 ];
 
+// 域名 / IPv4（可带端口）/ 以斜杠开头的 URL 路径：这些是数据，不是界面文案
+const HOST_RE = /^(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}(?::\d{1,5})?$/;
+const IP_RE = /^\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?$/;
+const URL_PATH_RE = /^\/\S*$/;
+
 export function translateString(text) {
   if (typeof text !== 'string') return text;
   const trimmed = text.trim();
@@ -665,6 +680,12 @@ export function translateString(text) {
   // 文件名/路径不是界面文案；逐词翻译会把 PHMECS.postman_collection.json
   // 变成 PHMECS.postman_集合.json，让用户误以为选错了文件。
   if (/^[^\s/\\]+\.(json|ya?ml|bru|txt|log|csv|xml|pdf)$/i.test(trimmed)) return text;
+  // 域名 / IP / URL 路径是用户数据：网络面板的域名列 `token.sensenova.cn`
+  // 曾被逐词翻成「令牌.sensenova.cn」，路径里的 /session 同理。
+  if (HOST_RE.test(trimmed) || IP_RE.test(trimmed) || URL_PATH_RE.test(trimmed)) return text;
+  // 集合路径（`C:/opt/bruno-rs/collection`）会被翻成「…/集合」，用户会以为路径变了。
+  // 不含空格且出现路径分隔符的整串一律当数据。
+  if (!/\s/.test(trimmed) && /[\\/]/.test(trimmed)) return text;
   for (const [re, replacement] of COUNT_PATTERNS) {
     if (re.test(trimmed)) return text.replace(trimmed, trimmed.replace(re, replacement));
   }
@@ -701,10 +722,31 @@ function handleTextNode(node) {
   }
   if (!/[A-Za-z]/.test(current)) return;
 
+  // 「{n} request(s) in collection」会被 React 拆成 "9 " + "request" + "s" + " in collection"，
+  // 只有紧跟数字时才是量词（个请求）；时间线徽标里的 request 是名词，必须翻成「请求」。
+  if (/^requests?$/i.test(current)) {
+    const prevText = node.previousSibling?.nodeType === Node.TEXT_NODE
+      ? node.previousSibling.nodeValue || ''
+      : '';
+    if (!/\d\s*$/.test(prevText)) {
+      sourceOf.set(node, current);
+      translatedOf.set(node, '请求');
+      setNodeValue(node, '请求');
+      return;
+    }
+  }
+
   if (translatedOf.get(node) === current) return; // 自己刚写入的，忽略
-  const source = sourceOf.get(node) ?? current;
+  // React 会复用文本节点：选中认证方式后它把这里从 "No Auth" 改成 "Basic Auth"。
+  // 若沿用 sourceOf 里的旧原文，就会把刚更新的内容又写回「无认证」。
+  // 当前 DOM 内容与上次写入的译文不同，说明这是 React 的新一轮渲染，必须以它为准。
+  const source = current;
   const translated = translateString(source);
-  if (translated === source) return;
+  if (translated === source) {
+    sourceOf.set(node, source);
+    translatedOf.delete(node);
+    return;
+  }
 
   sourceOf.set(node, source);
   translatedOf.set(node, translated);
@@ -718,9 +760,13 @@ function handleElement(el) {
     if (!current || !/[A-Za-z]/.test(current)) return;
     const state = attrState(el, attr);
     if (state?.translated === current) return; // 自己刚写入的，忽略
-    const source = state?.source ?? current;
+    // 同文本节点：React 写入新属性值时，不能拿缓存里的旧原文把它覆盖回去。
+    const source = current;
     const translated = translateString(source);
-    if (translated === source) return;
+    if (translated === source) {
+      setAttrState(el, attr, source, translated);
+      return;
+    }
     setAttrState(el, attr, source, translated);
     mutating = true;
     try {

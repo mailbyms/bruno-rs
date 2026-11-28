@@ -80,10 +80,21 @@ const cases = [
   ['Client certificates', '客户端证书'],
   ['Create Mock server', '新建 Mock 服务端'],
   ['Create mock server', '新建 Mock 服务端'],
+  ['Timeline', '时间线'],
   ['This is a collection file, not an environment file. Select a Postman environment file (*.postman_environment.json) or a Bruno environment file.',
     '这是集合文件，不是环境文件。请选择 Postman 环境文件（*.postman_environment.json）或 Bruno 环境文件。'],
   ['PHMECS.postman_collection.json', 'PHMECS.postman_collection.json'],
-  ['PHMECS.postman_environment.json', 'PHMECS.postman_environment.json']
+  ['PHMECS.postman_environment.json', 'PHMECS.postman_environment.json'],
+  // 网络面板的域名 / 路径列是数据，翻成「令牌.sensenova.cn」会让用户以为域名变了
+  ['token.sensenova.cn', 'token.sensenova.cn'],
+  ['api.example.com:8443', 'api.example.com:8443'],
+  ['127.0.0.1:8080', '127.0.0.1:8080'],
+  ['/v1/session/token', '/v1/session/token'],
+  ['/scooper-core-rest/data/system/authManage/loginTo?accUsernameOrMobile=bdrmyy1',
+    '/scooper-core-rest/data/system/authManage/loginTo?accUsernameOrMobile=bdrmyy1'],
+  // 集合路径同理：曾被翻成「…/bruno-inherit-test/集合」
+  ['C:/opt/bruno-rs/北大人医综合管理平台-2', 'C:/opt/bruno-rs/北大人医综合管理平台-2'],
+  ['C:\\opt\\bruno-rs\\collection', 'C:\\opt\\bruno-rs\\collection']
 ];
 
 let failed = 0;
