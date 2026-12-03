@@ -97,8 +97,41 @@ for (let i = 0; i < 40; i++) {
   if (text.includes(EXPECT)) break;
 }
 if (!text.includes(EXPECT)) fail(`响应区没有 "${EXPECT}"，当前文本片段：${text.slice(0, 400)}`);
-// 响应面板是 CodeMirror，innerText 里会夹行号，所以只找键值片段
-const hasBody = /"ok":\s*true/.test(text);
+// 响应面板是 CodeMirror，innerText 里会夹行号；无头 CDP 下编辑器还可能不暴露文本，
+// 因此兜底从 Redux 的 response.dataBuffer 解码，确认响应确实到达前端。
+let decoded = '';
+if (!/"ok":\s*true/.test(text)) {
+  const b64 = String(
+    (await ev(`(() => {
+      const host = document.querySelector('#root') || document.body;
+      const key = Object.keys(host).find((k) => k.startsWith('__reactContainer$'));
+      let store = null; const seen = new Set();
+      const walk = (f) => {
+        if (!f || seen.has(f) || store) return;
+        seen.add(f);
+        const p = f.memoizedProps;
+        const c = p?.store || p?.value?.store || (p?.value?.getState ? p.value : null);
+        if (c && typeof c.getState === 'function') {
+          const st = c.getState();
+          if (st && st.collections && st.tabs) store = c;
+        }
+        walk(f.child); walk(f.sibling);
+      };
+      walk(key ? host[key] : null);
+      if (!store) return '';
+      const st = store.getState();
+      const items = [];
+      for (const c of st.collections.collections || []) {
+        const collect = (list) => { for (const it of list || []) { items.push(it); collect(it.items); } };
+        collect(c.items);
+      }
+      const item = items.find((it) => it.uid === st.tabs.activeTabUid) || items.find((it) => it.response);
+      return item?.response?.dataBuffer || '';
+    })()`)) || ''
+  );
+  if (b64) decoded = Buffer.from(b64, 'base64').toString();
+}
+const hasBody = /"ok":\s*true/.test(text) || /"ok":\s*true/.test(decoded);
 if (!hasBody) fail('响应体不是预期的 {"ok": true}');
 if (errors.length) fail(`渲染期出现异常：${errors.join('\n')}`);
 
