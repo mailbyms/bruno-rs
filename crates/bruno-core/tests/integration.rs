@@ -865,3 +865,124 @@ async fn self_signed_https_needs_trust_or_skip() {
     let response = execute_request(req).await.unwrap();
     assert_eq!(response.status, 200, "verify_tls=false 时不应校验：{:?}", response.error);
 }
+
+// ---------------------------------------------------------------- GraphQL / 多文件 body
+
+#[tokio::test]
+async fn graphql_body_is_json_with_interpolated_variables() {
+    let server = MockServer::start();
+    let item = json!({
+        "name": "gql",
+        "type": "graphql-request",
+        "request": {
+            "method": "POST",
+            "url": server.url("/graphql"),
+            "headers": [],
+            "body": {
+                "mode": "graphql",
+                "graphql": {
+                    "query": "query User($id: ID!) { user(id: $id) { name } }",
+                    "variables": "{\"id\": \"{{uid}}\"}"
+                }
+            }
+        }
+    });
+    // 变量通过集合根变量注入，验证插值发生在 variables 上
+    let dir = temp_dir("graphql");
+    let mut req = input(item, &dir.to_string_lossy());
+    req.collection = json!({
+        "pathname": dir.to_string_lossy().replace('\\', "/"),
+        "root": { "request": { "vars": { "req": [{ "name": "uid", "value": "42" }] } } }
+    });
+    let response = execute_request(req).await.unwrap();
+    assert_eq!(response.status, 200, "errors={:?}", response.script_errors);
+
+    let last = server.requests().last().cloned().unwrap();
+    assert_eq!(last.header("content-type"), "application/json");
+    let body: Value = serde_json::from_slice(&last.body).expect("body 必须是 JSON");
+    assert!(body["query"].as_str().unwrap().contains("query User"), "{body}");
+    assert_eq!(body["variables"]["id"], json!("42"));
+}
+
+#[tokio::test]
+async fn graphql_invalid_variables_reports_clear_error() {
+    let server = MockServer::start();
+    let item = json!({
+        "name": "gql-bad",
+        "type": "graphql-request",
+        "request": {
+            "method": "POST",
+            "url": server.url("/graphql"),
+            "headers": [],
+            "body": { "mode": "graphql", "graphql": { "query": "{ me }", "variables": "{oops" } }
+        }
+    });
+    // 解析失败直接返回 Err（命令层会把它显示成请求错误），不发出半截请求
+    let error = execute_request(input(item, &temp_dir("graphql-bad").to_string_lossy()))
+        .await
+        .err()
+        .map(|e| format!("{e}"))
+        .expect("非法 variables 应当报错");
+    assert!(error.contains("GraphQL variables"), "{error}");
+    assert!(server.requests().is_empty(), "解析失败不应发出请求");
+}
+
+#[tokio::test]
+async fn file_body_with_multiple_selected_files_sends_multipart() {
+    let server = MockServer::start();
+    let dir = temp_dir("multi-file");
+    std::fs::write(dir.join("a.txt"), "AAA").unwrap();
+    std::fs::write(dir.join("b.txt"), "BBB").unwrap();
+    let item = json!({
+        "name": "multi",
+        "type": "http-request",
+        "request": {
+            "method": "POST",
+            "url": server.url("/upload"),
+            "headers": [],
+            "body": { "mode": "file", "file": [
+                { "filePath": "a.txt", "selected": true },
+                { "filePath": "b.txt", "selected": true }
+            ]}
+        }
+    });
+    let response = execute_request(input(item, &dir.to_string_lossy())).await.unwrap();
+    assert_eq!(response.status, 200, "errors={:?}", response.script_errors);
+
+    let last = server.requests().last().cloned().unwrap();
+    assert!(
+        last.header("content-type").starts_with("multipart/form-data"),
+        "{}",
+        last.header("content-type")
+    );
+    let body = String::from_utf8_lossy(&last.body).to_string();
+    assert!(body.contains("a.txt") && body.contains("AAA"), "{body}");
+    assert!(body.contains("b.txt") && body.contains("BBB"), "{body}");
+    assert_eq!(body.matches("name=\"file\"").count(), 2, "{body}");
+}
+
+#[tokio::test]
+async fn file_body_single_selected_still_sends_raw_bytes() {
+    let server = MockServer::start();
+    let dir = temp_dir("single-file");
+    std::fs::write(dir.join("only.json"), r#"{"a":1}"#).unwrap();
+    let item = json!({
+        "name": "single",
+        "type": "http-request",
+        "request": {
+            "method": "POST",
+            "url": server.url("/upload"),
+            "headers": [],
+            "body": { "mode": "file", "file": [
+                { "filePath": "only.json", "selected": true },
+                { "filePath": "other.json", "selected": false }
+            ]}
+        }
+    });
+    let response = execute_request(input(item, &dir.to_string_lossy())).await.unwrap();
+    assert_eq!(response.status, 200);
+    let last = server.requests().last().cloned().unwrap();
+    // 未声明 contentType 时按扩展名推断
+    assert_eq!(last.header("content-type"), "application/json");
+    assert_eq!(String::from_utf8_lossy(&last.body), r#"{"a":1}"#);
+}

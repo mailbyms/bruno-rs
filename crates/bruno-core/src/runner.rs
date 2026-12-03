@@ -11,6 +11,7 @@ use crate::model::{Auth, AuthTyped, HttpRequest};
 use crate::scripts::{error_result, run_script, ScriptTestResult};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -1406,42 +1407,108 @@ fn build_body(
             }
             Ok(BodyPayload::Multipart(parts))
         }
-        "file" => {
-            let selected = body
-                .get("file")
-                .and_then(|v| v.as_array())
-                .and_then(|arr| {
-                    arr.iter()
-                        .find(|e| e.get("selected").and_then(|v| v.as_bool()) == Some(true))
-                        .or_else(|| arr.first())
-                });
-            let Some(entry) = selected else {
-                return Ok(BodyPayload::None);
-            };
-            let raw = entry.get("filePath").and_then(|v| v.as_str()).unwrap_or("");
-            if raw.is_empty() {
-                return Ok(BodyPayload::None);
-            }
-            let path = resolve_path(base, &interpolate(raw, vars));
-            let bytes = std::fs::read(&path)
-                .map_err(|e| anyhow::anyhow!("读取请求体文件失败 {}：{e}", path.display()))?;
+        "graphql" => {
+            // GraphQL 请求体：{ query, variables }，variables 在前端是一个 JSON 字符串
+            let gql = body.get("graphql");
+            let query = gql
+                .and_then(|g| g.get("query"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let variables = gql.and_then(|g| g.get("variables"));
+            let payload = json!({
+                "query": interpolate(query, vars),
+                "variables": graphql_variables(variables, vars)?,
+            });
             if !has_header(headers, "content-type") {
+                headers.push(("content-type".into(), "application/json".into()));
+            }
+            Ok(BodyPayload::Bytes(payload.to_string().into_bytes()))
+        }
+        "file" => {
+            // 前端用 radio 表达「发送哪个」，所以正常只有一条 selected；
+            // 勾了多条时按 multipart 逐个文件发，part 名统一用 `file`（没有字段名可用）
+            let entries = body.get("file").and_then(|v| v.as_array());
+            let mut selected: Vec<&serde_json::Value> = entries
+                .map(|arr| {
+                    arr.iter()
+                        .filter(|e| e.get("selected").and_then(|v| v.as_bool()) == Some(true))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if selected.is_empty() {
+                if let Some(first) = entries.and_then(|arr| arr.first()) {
+                    selected.push(first);
+                }
+            }
+
+            let mut loaded: Vec<(Vec<u8>, String, String)> = Vec::new();
+            for entry in selected {
+                let raw = entry.get("filePath").and_then(|v| v.as_str()).unwrap_or("");
+                if raw.is_empty() {
+                    continue;
+                }
+                let path = resolve_path(base, &interpolate(raw, vars));
+                let bytes = std::fs::read(&path)
+                    .map_err(|e| anyhow::anyhow!("读取请求体文件失败 {}：{e}", path.display()))?;
+                let filename = path
+                    .file_name()
+                    .and_then(|x| x.to_str())
+                    .unwrap_or("file")
+                    .to_string();
                 let declared = entry.get("contentType").and_then(|v| v.as_str()).unwrap_or("");
-                let ct = if declared.is_empty() {
+                let content_type = if declared.is_empty() {
                     guess_content_type(&path).to_string()
                 } else {
                     declared.to_string()
                 };
-                headers.push(("content-type".into(), ct));
+                loaded.push((bytes, filename, content_type));
             }
-            Ok(BodyPayload::Bytes(bytes))
+            match loaded.len() {
+                0 => Ok(BodyPayload::None),
+                1 => {
+                    let (bytes, _, content_type) = loaded.remove(0);
+                    if !has_header(headers, "content-type") {
+                        headers.push(("content-type".into(), content_type));
+                    }
+                    Ok(BodyPayload::Bytes(bytes))
+                }
+                _ => {
+                    let parts = loaded
+                        .into_iter()
+                        .map(|(bytes, filename, content_type)| PartSpec {
+                            name: "file".into(),
+                            text: None,
+                            file: Some((bytes, filename, content_type)),
+                        })
+                        .collect();
+                    Ok(BodyPayload::Multipart(parts))
+                }
+            }
         }
         _ => Ok(BodyPayload::None),
     }
 }
 
-fn guess_content_type(path: &Path) -> &'static str {
-    match path
+/// GraphQL variables：前端存成 JSON 字符串（也可能是对象），插值后要还原成对象再嵌进 body
+fn graphql_variables(
+    value: Option<&serde_json::Value>,
+    vars: &Vars,
+) -> anyhow::Result<serde_json::Value> {
+    match value {
+        None | Some(serde_json::Value::Null) => Ok(serde_json::json!({})),
+        Some(serde_json::Value::String(text)) => {
+            let text = interpolate(text, vars);
+            if text.trim().is_empty() {
+                return Ok(serde_json::json!({}));
+            }
+            serde_json::from_str::<serde_json::Value>(&text)
+                .map_err(|e| anyhow::anyhow!("GraphQL variables 不是合法 JSON：{e}"))
+        }
+        Some(other) => Ok(other.clone()),
+    }
+}
+
+fn guess_content_type(path: &Path) -> &'static str {    match path
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
