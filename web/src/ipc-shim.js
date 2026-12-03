@@ -274,7 +274,8 @@ const COMMAND_MAP = {
   },
   'renderer:export-workspace': {
     cmd: 'export_workspace',
-    args: (a) => ({ workspacePath: a[0] ?? null, workspaceName: a[1] })
+    // 第三个参数只有回归脚本会传（跳过系统保存对话框）
+    args: (a) => ({ workspacePath: a[0] ?? null, workspaceName: a[1], targetPath: a[2] ?? null })
   },
   'renderer:browse-directories': { cmd: 'browse_directories', args: () => ({}) },
   'renderer:browse-files': {
@@ -629,7 +630,7 @@ const BRIDGED_EVENTS = [
   // WebSocket：payload 是 [requestId, collectionUid, eventData]
   'main:ws:connecting', 'main:ws:disconnecting', 'main:ws:upgrade', 'main:ws:redirect',
   'main:ws:request', 'main:ws:open', 'main:ws:message', 'main:ws:close', 'main:ws:error',
-  'main:ws:connections-changed',
+  'main:ws:connections-changed', 'main:ws:script-error', 'main:ws:test-results',
   // gRPC：同样三元组；connections-changed 是 [ids]
   'grpc:request', 'grpc:message', 'grpc:response', 'grpc:metadata', 'grpc:status',
   'grpc:error', 'grpc:server-end-stream', 'grpc:server-cancel-stream',

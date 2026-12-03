@@ -92,12 +92,18 @@ await waitFor('应用就绪', '!!window.ipcRenderer && !!window.__BRUNO_RS__', 6
 
 // 事件录像：WS / gRPC 的结果全走事件，先装上再触发
 await ev(`(() => {
-  if (window.__PROTO_EVENTS__) return true;
+  // 只绑定一次（重复绑定会重复记账），但每次运行都清空，避免上一轮的事件混进来
+  if (window.__PROTO_EVENTS_BOUND__) {
+    window.__PROTO_EVENTS__.length = 0;
+    return true;
+  }
+  window.__PROTO_EVENTS_BOUND__ = true;
   window.__PROTO_EVENTS__ = [];
   const names = [
     'main:ws:connecting', 'main:ws:upgrade', 'main:ws:request', 'main:ws:open',
     'main:ws:message', 'main:ws:close', 'main:ws:error', 'main:ws:disconnecting',
-    'main:ws:connections-changed',
+    'main:ws:connections-changed', 'main:ws:test-results', 'main:ws:script-error',
+    'grpc:test-results', 'grpc:script-error',
     'grpc:request', 'grpc:response', 'grpc:metadata', 'grpc:status', 'grpc:error',
     'grpc:server-end-stream', 'grpc:connections-changed'
   ];
@@ -255,6 +261,117 @@ await waitEvent('main:ws:close', 10000);
 const afterClose = await invoke('renderer:ws:connection-status', 'ws-verify-uid');
 ok('断开后 status = disconnected', afterClose?.status === 'disconnected', JSON.stringify(afterClose));
 
+section('WebSocket：脚本钩子（before-connect / before-message-send / after-message-receive）');
+await ev('(() => { window.__PROTO_EVENTS__.length = 0; return true; })()');
+const waitEventFor = async (name, rid, timeout = 20000) => {
+  const started = Date.now();
+  while (Date.now() - started < timeout) {
+    const hit = await ev(
+      `(window.__PROTO_EVENTS__ || []).find((e) => e.name === ${JSON.stringify(name)} && e.args?.[0] === ${JSON.stringify(rid)}) || null`
+    );
+    if (hit) return hit;
+    await sleep(150);
+  }
+  return null;
+};
+const scriptBody = { mode: 'ws', ws: [{ name: 'ping', type: 'text', content: 'hello' }] };
+const scriptRequest = {
+  url: 'ws://127.0.0.1:1', // 故意不可达：靠 before-connect 改到真实地址
+  headers: [{ name: 'x-script', value: 'on', enabled: true }],
+  body: scriptBody,
+  auth: { mode: 'none' },
+  vars: { req: [] },
+  script: {
+    beforeConnect: `req.setUrl('${WS_URL}');`,
+    beforeMessageSend: "req.setBody({ hello: 'script' });",
+    afterMessageReceive: "pm.test('有回显', () => pm.expect(pm.response.text()).to.include('echo:'));"
+  }
+};
+const scriptStarted = await invoke('renderer:ws:start-connection', {
+  request: { uid: 'ws-verify-script', request: scriptRequest },
+  collection: await ev('window.__PROTO_COLLECTION__'),
+  environment: null,
+  runtimeVariables: null,
+  settings: { timeout: 5000 },
+  options: { connectOnly: true }
+});
+ok('带脚本的 start-connection 返回 success', scriptStarted?.success === true, JSON.stringify(scriptStarted));
+
+const scriptOpen = await waitEventFor('main:ws:open', 'ws-verify-script');
+ok('before-connect 改写 URL 后仍能连上', scriptOpen?.args?.[2]?.url === WS_URL, JSON.stringify(scriptOpen?.args?.[2]));
+
+await invoke('renderer:ws:queue-message', {
+  item: { uid: 'ws-verify-script', request: scriptRequest },
+  collection: await ev('window.__PROTO_COLLECTION__'),
+  environment: null,
+  runtimeVariables: null,
+  selectedMessageIndex: 0
+});
+
+const scriptOutgoing = await waitEventFor('main:ws:message', 'ws-verify-script');
+ok(
+  'before-message-send 改写发出内容',
+  scriptOutgoing?.args?.[2]?.type === 'outgoing' && scriptOutgoing.args[2].message === '{"hello":"script"}',
+  JSON.stringify(scriptOutgoing?.args?.[2]?.message)
+);
+
+const scriptTests = await waitEventFor('main:ws:test-results', 'ws-verify-script');
+ok('after-message-receive 断言推送 main:ws:test-results', Boolean(scriptTests), JSON.stringify(scriptTests?.args?.[2]));
+ok(
+  '断言结果带 scriptType / messageIndex 且通过',
+  scriptTests?.args?.[2]?.scriptType === 'after-message-receive'
+    && scriptTests?.args?.[2]?.messageIndex === 0
+    && scriptTests?.args?.[2]?.results?.[0]?.status === 'pass',
+  JSON.stringify(scriptTests?.args?.[2])
+);
+
+// 脚本语法错误：推 script-error，但连接不能挂
+await ev('(() => { window.__PROTO_EVENTS__.length = 0; return true; })()');
+await invoke('renderer:ws:start-connection', {
+  request: {
+    uid: 'ws-verify-badscript',
+    request: {
+      url: WS_URL,
+      headers: [],
+      body: { mode: 'ws', ws: [{ name: 'ping', type: 'text', content: 'hello' }] },
+      auth: { mode: 'none' },
+      script: { afterMessageReceive: 'this is not javascript ((' }
+    }
+  },
+  collection: await ev('window.__PROTO_COLLECTION__'),
+  environment: null,
+  runtimeVariables: null,
+  settings: { timeout: 5000 },
+  options: { connectOnly: true }
+});
+await invoke('renderer:ws:queue-message', {
+  item: {
+    uid: 'ws-verify-badscript',
+    request: {
+      url: WS_URL,
+      headers: [],
+      body: { mode: 'ws', ws: [{ name: 'ping', type: 'text', content: 'hello' }] },
+      auth: { mode: 'none' }
+    }
+  },
+  collection: await ev('window.__PROTO_COLLECTION__'),
+  environment: null,
+  runtimeVariables: null,
+  selectedMessageIndex: 0
+});
+const scriptErr = await waitEventFor('main:ws:script-error', 'ws-verify-badscript');
+ok(
+  '脚本语法错误推送 main:ws:script-error',
+  scriptErr?.args?.[2]?.scriptType === 'after-message-receive'
+    && typeof scriptErr?.args?.[2]?.errorMessage === 'string'
+    && scriptErr.args[2].errorMessage.length > 0,
+  JSON.stringify(scriptErr?.args?.[2])
+);
+const badStatus = await invoke('renderer:ws:connection-status', 'ws-verify-badscript');
+ok('脚本出错不影响连接状态', badStatus?.status === 'connected', JSON.stringify(badStatus));
+await invoke('renderer:ws:close-connection', 'ws-verify-script');
+await invoke('renderer:ws:close-connection', 'ws-verify-badscript');
+
 section('WebSocket：不可达地址报错而不是挂住');
 await invoke('renderer:ws:start-connection', {
   request: {
@@ -381,6 +498,49 @@ if (clickedWs) {
     10000
   ).catch(() => false);
   ok('点 WS 请求打开 WS 查询面板', Boolean(hasWsPane));
+
+  // Scripts 页：点开标签后应出现三个钩子的子标签。
+  // 标签太多时会溢出到「更多」下拉里，所以两种入口都要认。
+  const clickPoint = async (point) => {
+    for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
+      await call('Input.dispatchMouseEvent', { type, x: point.x, y: point.y, button: 'left', clickCount: 1 });
+    }
+    await sleep(300);
+  };
+  const centerOf = async (selector) => {
+    const raw = await ev(`(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return JSON.stringify({ x: r.x + r.width / 2, y: r.y + r.height / 2 });
+    })()`);
+    return raw ? JSON.parse(raw) : null;
+  };
+
+  const scriptTab = await waitFor(
+    'WS Scripts 标签',
+    `(() => {
+      if (document.querySelector('[data-testid="responsive-tab-script"]')) return 'inline';
+      // 隐藏的测量行里也有全部标签，能证明 Scripts 页存在（只是被折叠进下拉）
+      if (document.querySelector('[role="tablist"] .tab.script')) return 'overflow';
+      return null;
+    })()`,
+    10000
+  ).catch(() => null);
+  ok('WS 面板有 Scripts 标签', Boolean(scriptTab), String(scriptTab));
+
+  if (scriptTab === 'inline') {
+    await clickPoint(await centerOf('[data-testid="responsive-tab-script"]'));
+  } else if (scriptTab === 'overflow') {
+    await clickPoint(await centerOf('[data-testid="responsive-tabs-more"]'));
+    await clickPoint(await centerOf('[data-testid="menu-dropdown-script"]'));
+  }
+  const subTabs = await waitFor(
+    'WS 脚本子标签',
+    `!!document.querySelector('[data-testid="ws-script-sub-tabs"]')`,
+    10000
+  ).catch(() => false);
+  ok('Scripts 页显示三个钩子子标签', Boolean(subTabs));
 } else {
   ok('点 WS 请求打开 WS 查询面板', false, '侧栏里没找到 WS Echo 行');
 }

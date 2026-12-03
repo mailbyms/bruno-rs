@@ -493,7 +493,11 @@ pub fn normalize_ws_for_ui(req: &HttpRequest) -> serde_json::Value {
         "body": { "mode": "ws", "ws": messages },
         "auth": crate::persist::disk_auth_to_ui(ws.auth.as_ref()),
         "vars": { "req": vars },
-        "script": { "req": script_code(req, "before-request"), "res": script_code(req, "after-response") },
+        "script": {
+            "beforeConnect": script_code(req, "ws:before-connect"),
+            "beforeMessageSend": script_code(req, "ws:before-message-send"),
+            "afterMessageReceive": script_code(req, "ws:after-message-receive"),
+        },
         "tests": script_code(req, "tests"),
     })
 }

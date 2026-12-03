@@ -20,10 +20,12 @@ import WsBody from '../WsBody/index';
 import StyledWrapper from './StyledWrapper';
 import WSAuth from './WSAuth';
 import WSSettingsPane from '../WSSettingsPane/index';
+import WsScript from '../WsScript/index';
 import TabBarAiAssist from '../TabBarAiAssist';
 import { hasEffectiveAuth } from 'utils/auth';
 import { AUTH_MODES_WS, REQUEST_BODY_EDITOR_CLASS } from 'utils/common/constants';
 import useKeybinding from 'hooks/useKeybinding';
+import { WS_SCRIPT_KEYS } from 'utils/wsScripts';
 
 const WSRequestPane = ({ item, collection, handleRun }) => {
   const dispatch = useDispatch();
@@ -119,6 +121,9 @@ const WSRequestPane = ({ item, collection, handleRun }) => {
   );
   const activeHeadersLength = headers.filter((header) => header.enabled).length;
 
+  const requestScript = getPropertyFromDraftOrRequest(item, 'request.script') || {};
+  const hasScript = WS_SCRIPT_KEYS.some((hook) => requestScript[hook]?.trim().length > 0);
+
   const allTabs = useMemo(() => {
     return [
       {
@@ -142,12 +147,17 @@ const WSRequestPane = ({ item, collection, handleRun }) => {
         indicator: null
       },
       {
+        key: 'script',
+        label: 'Scripts',
+        indicator: hasScript ? <StatusDot type="default" dataTestId="script" /> : null
+      },
+      {
         key: 'docs',
         label: 'Docs',
         indicator: docs && docs.length > 0 ? <StatusDot type="default" /> : null
       }
     ];
-  }, [activeHeadersLength, hasAuth, docs]);
+  }, [activeHeadersLength, hasAuth, docs, hasScript]);
 
   const tabPanel = useMemo(() => {
     switch (requestPaneTab) {
@@ -166,6 +176,9 @@ const WSRequestPane = ({ item, collection, handleRun }) => {
       }
       case 'settings': {
         return <WSSettingsPane item={item} collection={collection} />;
+      }
+      case 'script': {
+        return <WsScript item={item} collection={collection} handleRun={handleRun} />;
       }
       case 'auth': {
         return <WSAuth item={item} collection={collection} />;

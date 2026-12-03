@@ -10,6 +10,7 @@
 //! - `renderer:ws:queue-message` 只排 `body.ws[selectedMessageIndex]` 这一条。
 //! - `renderer:ws:is-connection-active` 返回 `{ success, isActive }`（原版形状）。
 
+use super::{collection_root_vars, json_vars, script_of};
 use crate::state::AppState;
 use bruno_core::interpolate::{interpolate, Vars};
 use bruno_core::net;
@@ -189,6 +190,23 @@ pub async fn ws_start_connection(
         request_snapshot: snapshot,
         // 与 HTTP 请求共用代理 / 自定义 CA / 跳过校验
         transport: bruno_core::tls::Transport::from_options(Some(&state.request_defaults(Some(&collection)))),
+        // 三个生命周期钩子：前端 WsScript 面板存在 request.script.<hook>
+        scripts: bruno_core::ws::WsScripts {
+            before_connect: script_of(&parts.request, "beforeConnect"),
+            before_message_send: script_of(&parts.request, "beforeMessageSend"),
+            after_message_receive: script_of(&parts.request, "afterMessageReceive"),
+        },
+        vars: vars.clone(),
+        collection_vars: collection_root_vars(&collection),
+        environment_vars: environment
+            .as_ref()
+            .and_then(|e| e.get("variables"))
+            .map(json_vars)
+            .unwrap_or_else(|| json!({})),
+        global_vars: collection
+            .get("globalEnvironmentVariables")
+            .map(json_vars)
+            .unwrap_or_else(|| json!({})),
     };
 
     state.ws_hub.start(app, spec)?;

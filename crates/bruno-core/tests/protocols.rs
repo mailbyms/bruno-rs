@@ -91,6 +91,11 @@ fn ws_spec(url: String, request_id: &str) -> WsSpec {
         request_snapshot: json!({ "url": url.clone(), "headers": [] }),
         url,
         transport: Default::default(),
+        scripts: Default::default(),
+        vars: Default::default(),
+        collection_vars: json!({}),
+        environment_vars: json!({}),
+        global_vars: json!({}),
     }
 }
 
@@ -241,6 +246,11 @@ async fn grpc_unreachable_endpoint_emits_error() {
         timeout: Some(Duration::from_secs(3)),
         request_snapshot: json!({ "url": "127.0.0.1:1", "method": "/echo.Echo/Unary" }),
         transport: Default::default(),
+        scripts: Default::default(),
+        vars: Default::default(),
+        collection_vars: json!({}),
+        environment_vars: json!({}),
+        global_vars: json!({}),
     };
     let _call = grpc::spawn(spec, emit, on_exit);
 
@@ -283,6 +293,11 @@ async fn grpc_reports_proxy_failure() {
                 ..Default::default()
             }),
         },
+        scripts: Default::default(),
+        vars: Default::default(),
+        collection_vars: json!({}),
+        environment_vars: json!({}),
+        global_vars: json!({}),
     };
     let _call = grpc::spawn(spec, emit, on_exit);
     let error = wait_for_event(&events, "grpc:error", Duration::from_secs(20))
@@ -327,7 +342,11 @@ fn saves_and_reloads_websocket_and_grpc_requests() {
             },
             "auth": { "mode": "none" },
             "vars": { "req": [] },
-            "script": { "req": "console.log('ws')", "res": "" },
+            "script": {
+                "beforeConnect": "console.log('ws')",
+                "beforeMessageSend": "",
+                "afterMessageReceive": ""
+            },
             "tests": "test('ok', () => expect(1).to.equal(1))"
         }
     });
@@ -362,7 +381,7 @@ fn saves_and_reloads_websocket_and_grpc_requests() {
     assert!(ws_raw.contains("type: websocket"), "WS 段类型不对：\n{ws_raw}");
     assert!(ws_raw.contains("websocket:"), "缺少 websocket 段：\n{ws_raw}");
     assert!(ws_raw.contains("title: ping"), "多条消息应写变体数组：\n{ws_raw}");
-    assert!(ws_raw.contains("before-request"), "WS 脚本没有落盘：\n{ws_raw}");
+    assert!(ws_raw.contains("ws:before-connect"), "WS 脚本类型不对：\n{ws_raw}");
 
     let grpc_raw = std::fs::read_to_string(dir.join("grpc-echo.yml")).unwrap();
     assert!(grpc_raw.contains("type: grpc"), "gRPC 段类型不对：\n{grpc_raw}");
@@ -393,6 +412,7 @@ fn saves_and_reloads_websocket_and_grpc_requests() {
     assert_eq!(messages[0]["type"], json!("json"));
     assert_eq!(messages[0]["content"], json!("{\"a\":1}"));
     assert_eq!(messages[1]["content"], json!("plain"));
+    assert_eq!(ws_request["script"]["beforeConnect"], json!("console.log('ws')"));
 
     let grpc_node = collection.tree.iter().find(|n| n.kind == "grpc-request").unwrap();
     let grpc_request = grpc_node.request.clone().unwrap();
@@ -612,4 +632,134 @@ async fn wss_goes_through_http_proxy_tunnel() {
         Some("echo:through".to_string())
     );
     conn.close();
+}
+
+// ---- WS 脚本钩子 ----------------------------------------------------------
+
+fn all_events(events: &Events, name: &str) -> Vec<Value> {
+    events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(event, _)| event == name)
+        .map(|(_, payload)| payload.clone())
+        .collect()
+}
+
+fn noop_exit() -> Arc<dyn Fn() + Send + Sync> {
+    Arc::new(|| {})
+}
+
+#[tokio::test]
+async fn ws_after_message_receive_runs_assertions() {
+    let addr = spawn_echo_server().await;
+    let (events, emit) = recorder();
+    let mut spec = ws_spec(format!("ws://{addr}"), "req-1");
+    spec.scripts.after_message_receive =
+        "pm.test('有回显', () => pm.expect(pm.response.text()).to.include('echo:'));".into();
+
+    let conn = ws::spawn(spec, emit, noop_exit());
+    wait_for_event(&events, "main:ws:open", Duration::from_secs(5))
+        .await
+        .expect("没有收到 main:ws:open");
+    conn.send_text("hi".to_string());
+
+    let payload = wait_for_event(&events, "main:ws:test-results", Duration::from_secs(5))
+        .await
+        .expect("没有收到 main:ws:test-results");
+    let data = payload_data(&payload);
+    assert_eq!(data["scriptType"], json!("after-message-receive"));
+    assert_eq!(data["messageIndex"], json!(0));
+    assert_eq!(data["results"][0]["status"], json!("pass"));
+    assert_eq!(data["results"][0]["description"], json!("有回显"));
+}
+
+#[tokio::test]
+async fn ws_before_message_send_rewrites_outgoing_message() {
+    let addr = spawn_echo_server().await;
+    let (events, emit) = recorder();
+    let mut spec = ws_spec(format!("ws://{addr}"), "req-1");
+    spec.scripts.before_message_send = "req.setBody('rewritten');".into();
+
+    let conn = ws::spawn(spec, emit, noop_exit());
+    wait_for_event(&events, "main:ws:open", Duration::from_secs(5))
+        .await
+        .expect("没有收到 main:ws:open");
+    conn.send_text("hi".to_string());
+
+    // 服务端把收到的内容回显：拿到 "echo:rewritten" 说明发出的是改写后的报文
+    let started = std::time::Instant::now();
+    let mut incoming = Vec::new();
+    while started.elapsed() < Duration::from_secs(5) {
+        incoming = all_events(&events, "main:ws:message")
+            .iter()
+            .map(payload_data)
+            .filter(|d| d["type"] == json!("incoming"))
+            .collect();
+        if !incoming.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(incoming[0]["message"], json!("echo:rewritten"));
+
+    let outgoing: Vec<Value> = all_events(&events, "main:ws:message")
+        .iter()
+        .map(payload_data)
+        .filter(|d| d["type"] == json!("outgoing"))
+        .collect();
+    assert_eq!(outgoing[0]["message"], json!("rewritten"));
+}
+
+#[tokio::test]
+async fn ws_before_connect_can_override_url() {
+    let addr = spawn_echo_server().await;
+    let (events, emit) = recorder();
+    // 原始地址不可达，靠脚本改到真实地址；能连上就说明钩子确实在建连前跑过
+    let mut spec = ws_spec("ws://127.0.0.1:1".to_string(), "req-1");
+    spec.scripts.before_connect = format!("req.setUrl('ws://{addr}');");
+
+    let _conn = ws::spawn(spec, emit, noop_exit());
+    let payload = wait_for_event(&events, "main:ws:open", Duration::from_secs(5))
+        .await
+        .expect("脚本改写过 URL 后应该能连上");
+    assert_eq!(payload_data(&payload)["url"], json!(format!("ws://{addr}")));
+}
+
+#[tokio::test]
+async fn ws_broken_script_reports_error_without_killing_connection() {
+    let addr = spawn_echo_server().await;
+    let (events, emit) = recorder();
+    let mut spec = ws_spec(format!("ws://{addr}"), "req-1");
+    spec.scripts.after_message_receive = "this is not javascript ((".into();
+
+    let conn = ws::spawn(spec, emit, noop_exit());
+    wait_for_event(&events, "main:ws:open", Duration::from_secs(5))
+        .await
+        .expect("没有收到 main:ws:open");
+    conn.send_text("hi".to_string());
+
+    let payload = wait_for_event(&events, "main:ws:script-error", Duration::from_secs(5))
+        .await
+        .expect("脚本语法错误应该推 main:ws:script-error");
+    let data = payload_data(&payload);
+    assert_eq!(data["scriptType"], json!("after-message-receive"));
+    assert!(!data["errorMessage"].as_str().unwrap().is_empty());
+
+    // 连接仍然可用：消息照常回显
+    let started = std::time::Instant::now();
+    let mut got_incoming = false;
+    while started.elapsed() < Duration::from_secs(5) {
+        if all_events(&events, "main:ws:message")
+            .iter()
+            .map(payload_data)
+            .any(|d| d["type"] == json!("incoming"))
+        {
+            got_incoming = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(got_incoming, "脚本出错不应打断连接");
+    assert_eq!(conn.status_str(), "connected");
 }

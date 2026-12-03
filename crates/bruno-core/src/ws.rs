@@ -14,6 +14,8 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream};
 
+use crate::script_host::ScriptHost;
+
 /// 事件出口：`(事件名, 完整 payload)`。payload 一般已是数组（三元组）。
 pub type Emit = Arc<dyn Fn(&'static str, Value) + Send + Sync>;
 
@@ -58,6 +60,101 @@ pub struct WsSpec {
     pub request_snapshot: Value,
     /// 代理与 TLS（与 HTTP 请求同一套偏好）
     pub transport: crate::tls::Transport,
+    /// 三个生命周期钩子（前端 WsScript 面板写的脚本）
+    pub scripts: WsScripts,
+    /// 脚本里 `{{name}}` 能看到的变量（已合并的分层结果）
+    pub vars: std::collections::HashMap<String, String>,
+    /// 变量分层的原始内容，给 `pm.collectionVariables` 等 scope 用
+    pub collection_vars: Value,
+    pub environment_vars: Value,
+    pub global_vars: Value,
+}
+
+/// WS 脚本钩子。字段名与前端 `request.script.<hook>` 一致。
+#[derive(Debug, Clone, Default)]
+pub struct WsScripts {
+    pub before_connect: String,
+    pub before_message_send: String,
+    pub after_message_receive: String,
+}
+
+const SCRIPT_BEFORE_CONNECT: &str = "before-connect";
+const SCRIPT_BEFORE_MESSAGE_SEND: &str = "before-message-send";
+const SCRIPT_AFTER_MESSAGE_RECEIVE: &str = "after-message-receive";
+
+impl WsScripts {
+    /// script type → 源码：共享脚本宿主按这个索引跑钩子
+    fn as_codes(&self) -> std::collections::HashMap<String, String> {
+        let mut codes = std::collections::HashMap::new();
+        for (kind, code) in [
+            (SCRIPT_BEFORE_CONNECT, &self.before_connect),
+            (SCRIPT_BEFORE_MESSAGE_SEND, &self.before_message_send),
+            (SCRIPT_AFTER_MESSAGE_RECEIVE, &self.after_message_receive),
+        ] {
+            codes.insert(kind.to_string(), code.clone());
+        }
+        codes
+    }
+}
+
+/// 建连前的钩子：脚本可以改 URL / 请求头（`req.setUrl` / `req.setHeader`）
+fn hook_before_connect(host: &ScriptHost, url: &mut String, headers: &mut Vec<(String, String)>) {
+    let request = json!({
+        "url": url.clone(),
+        "method": "WS",
+        "headers": headers
+            .iter()
+            .map(|(name, value)| json!({ "name": name, "value": value, "enabled": true }))
+            .collect::<Vec<_>>(),
+        "body": Value::Null,
+    });
+    let result = host.run_hook(SCRIPT_BEFORE_CONNECT, json!({ "request": request }), None);
+    let Some(changed) = result.request else {
+        return;
+    };
+    if let Some(next) = changed.get("url").and_then(Value::as_str) {
+        if !next.trim().is_empty() && next != url.as_str() {
+            *url = next.to_string();
+        }
+    }
+    if let Some(list) = ScriptHost::header_list(&changed) {
+        *headers = list;
+    }
+}
+
+/// 发送前跑钩子；返回最终要发的文本
+fn hook_before_message_send(host: &ScriptHost, text: &str, index: usize) -> String {
+    let request = json!({
+        "url": host.base["request"]["url"],
+        "method": "WS",
+        "headers": host.base["request"]["headers"],
+        "body": { "mode": "text", "text": text },
+    });
+    host.run_hook(
+        SCRIPT_BEFORE_MESSAGE_SEND,
+        json!({ "request": request, "message": text, "messageIndex": index }),
+        Some(index),
+    )
+    .body
+    .unwrap_or_else(|| text.to_string())
+}
+
+/// 收到一条消息后跑断言钩子（`pm.response.json()` 拿到的是这条消息正文）
+fn hook_after_message_receive(host: &ScriptHost, text: &str, index: usize) {
+    let response = json!({
+        "data": Value::Null,
+        "bodyText": text,
+        "status": 0,
+        "statusText": "",
+        "headers": {},
+        "duration": 0,
+        "size": text.len(),
+    });
+    host.run_hook(
+        SCRIPT_AFTER_MESSAGE_RECEIVE,
+        json!({ "response": response, "message": text, "messageIndex": index }),
+        Some(index),
+    );
 }
 
 type WsStream = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
@@ -68,6 +165,7 @@ type WsStream = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 /// `client_async_tls_with_config`（它负责 `wss` 的 TLS 握手）。
 async fn connect(
     spec: &WsSpec,
+    url: &str,
     request: http::Request<()>,
 ) -> Result<(WsStream, tokio_tungstenite::tungstenite::handshake::client::Response), String> {
     let proxy = match spec.transport.proxy.as_ref() {
@@ -86,7 +184,7 @@ async fn connect(
         Err(e) => return Err(format!("TLS 配置错误：{e}")),
     };
 
-    let parsed = url::Url::parse(&spec.url).map_err(|e| format!("无效的 WebSocket URL：{e}"))?;
+    let parsed = url::Url::parse(url).map_err(|e| format!("无效的 WebSocket URL：{e}"))?;
     let host = parsed
         .host_str()
         .ok_or_else(|| "WebSocket URL 缺少主机名".to_string())?
@@ -184,10 +282,41 @@ pub fn spawn(
             }
         };
 
-        emit("main:ws:connecting", payload3(json!({ "url": spec.url, "timestamp": now_ms() })));
+        // 脚本宿主：变量从 HTTP 那套（collection/env/runtime）继承下来
+        let mut url = spec.url.clone();
+        let mut headers = spec.headers.clone();
+        let host = ScriptHost {
+            codes: spec.scripts.as_codes(),
+            vars: Arc::new(Mutex::new(spec.vars.clone())),
+            base: json!({
+                "request": {
+                    "url": url.clone(),
+                    "method": "WS",
+                    "headers": headers
+                        .iter()
+                        .map(|(name, value)| json!({ "name": name, "value": value, "enabled": true }))
+                        .collect::<Vec<_>>(),
+                },
+                "vars": spec.vars,
+                "collectionPath": "",
+                "collectionVars": spec.collection_vars,
+                "environmentVars": spec.environment_vars,
+                "globalVars": spec.global_vars,
+                "requestInfo": { "name": spec.request_id, "uid": spec.request_id },
+            }),
+            emit: emit.clone(),
+            rid: rid.clone(),
+            cuid: cuid.clone(),
+            error_event: "main:ws:script-error",
+            results_event: "main:ws:test-results",
+        };
+        // 建连前先跑钩子：脚本改过的 URL / Headers 直接用于这次握手
+        hook_before_connect(&host, &mut url, &mut headers);
+
+        emit("main:ws:connecting", payload3(json!({ "url": url, "timestamp": now_ms() })));
 
         // ---- 建连 ----
-        let mut request = match spec.url.as_str().into_client_request() {
+        let mut request = match url.as_str().into_client_request() {
             Ok(r) => r,
             Err(e) => {
                 emit(
@@ -199,7 +328,7 @@ pub fn spawn(
                 return;
             }
         };
-        for (name, value) in &spec.headers {
+        for (name, value) in &headers {
             if name.is_empty() {
                 continue;
             }
@@ -220,7 +349,7 @@ pub fn spawn(
         }
 
         let timeout = spec.timeout.unwrap_or(Duration::from_secs(30));
-        let connected = tokio::time::timeout(timeout, connect(&spec, request)).await;
+        let connected = tokio::time::timeout(timeout, connect(&spec, &url, request)).await;
 
         let (stream, response) = match connected {
             Err(_) => {
@@ -267,13 +396,16 @@ pub fn spawn(
         );
         emit(
             "main:ws:open",
-            payload3(json!({ "url": spec.url, "timestamp": now_ms(), "seq": next_seq() })),
+            payload3(json!({ "url": url, "timestamp": now_ms(), "seq": next_seq() })),
         );
 
         // ---- 收发循环 ----
         let (mut write, mut read) = stream.split();
         let mut cmd_rx = cmd_rx;
         let mut close_emitted = false;
+        // 出站 / 入站序号：脚本的 messageIndex 与前端消息条目的顺序一致
+        let mut sent_count = 0usize;
+        let mut received_count = 0usize;
         let mut ticker = spec
             .keep_alive
             .filter(|d| !d.is_zero())
@@ -284,6 +416,9 @@ pub fn spawn(
                 cmd = cmd_rx.recv() => {
                     match cmd {
                         Some(Cmd::Text(text)) => {
+                            // 发送前钩子可以改写报文（req.setBody）
+                            let text = hook_before_message_send(&host, &text, sent_count);
+                            sent_count += 1;
                             if let Err(e) = write.send(Message::text(text.clone())).await {
                                 emit("main:ws:error", payload3(json!({ "error": format!("发送失败：{e}"), "timestamp": now_ms(), "seq": next_seq() })));
                                 break;
@@ -297,6 +432,7 @@ pub fn spawn(
                                 emit("main:ws:error", payload3(json!({ "error": format!("发送失败：{e}"), "timestamp": now_ms(), "seq": next_seq() })));
                                 break;
                             }
+                            sent_count += 1;
                             emit("main:ws:message", payload3(json!({
                                 "type": "outgoing",
                                 "message": String::from_utf8_lossy(&bytes).to_string(),
@@ -321,14 +457,21 @@ pub fn spawn(
                 msg = read.next() => {
                     match msg {
                         Some(Ok(Message::Text(text))) => {
+                            let text = text.to_string();
+                            // 收到消息后跑断言钩子（messageIndex 供前端定位到具体条目）
+                            hook_after_message_receive(&host, &text, received_count);
+                            received_count += 1;
                             emit("main:ws:message", payload3(json!({
-                                "type": "incoming", "message": text.to_string(), "timestamp": now_ms(), "seq": next_seq()
+                                "type": "incoming", "message": text, "timestamp": now_ms(), "seq": next_seq()
                             })));
                         }
                         Some(Ok(Message::Binary(bytes))) => {
+                            let text = String::from_utf8_lossy(&bytes).to_string();
+                            hook_after_message_receive(&host, &text, received_count);
+                            received_count += 1;
                             emit("main:ws:message", payload3(json!({
                                 "type": "incoming",
-                                "message": String::from_utf8_lossy(&bytes).to_string(),
+                                "message": text,
                                 "messageHexdump": hex_dump(&bytes),
                                 "timestamp": now_ms(),
                                 "seq": next_seq()

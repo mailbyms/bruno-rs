@@ -7,6 +7,7 @@
 
 use crate::grpc_codec::DynCodec;
 use crate::grpc_proto::{self, find_method, normalize_endpoint};
+use crate::script_host::ScriptHost;
 use crate::ws::{now_ms, Emit};
 use base64::Engine as _;
 use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor};
@@ -79,132 +80,67 @@ const SCRIPT_BEFORE_MESSAGE_SEND: &str = "before-message-send";
 const SCRIPT_AFTER_MESSAGE_RECEIVE: &str = "after-message-receive";
 const SCRIPT_AFTER_CALL_END: &str = "after-call-end";
 
-/// 脚本宿主：负责跑钩子、转发 `grpc:script-error` / `grpc:test-results`、共享变量。
-///
-/// 变量用 `Arc<Mutex<..>>` 而不是 `&mut`：三个调用函数都会用到，但只有
-/// `bru.setVar` 需要写，锁的粒度很小。
-struct ScriptHost {
-    scripts: GrpcScripts,
-    vars: Arc<Mutex<std::collections::HashMap<String, String>>>,
-    /// 每个钩子都带的公共上下文（url / method / 变量分层 / requestInfo）
-    base: Value,
-    emit: Emit,
-    rid: String,
-    cuid: String,
+impl GrpcScripts {
+    /// script type → 源码：共享脚本宿主按这个索引跑钩子
+    fn as_codes(&self) -> std::collections::HashMap<String, String> {
+        let mut codes = std::collections::HashMap::new();
+        for (kind, code) in [
+            (SCRIPT_BEFORE_CALL_START, &self.before_call_start),
+            (SCRIPT_BEFORE_MESSAGE_SEND, &self.before_message_send),
+            (SCRIPT_AFTER_MESSAGE_RECEIVE, &self.after_message_receive),
+            (SCRIPT_AFTER_CALL_END, &self.after_call_end),
+        ] {
+            codes.insert(kind.to_string(), code.clone());
+        }
+        codes
+    }
 }
 
-impl ScriptHost {
-    fn emit_event(&self, name: &'static str, data: Value) {
-        (self.emit)(name, json!([self.rid, self.cuid, data]));
-    }
+/// 四个钩子的 gRPC 包装：共用 `ScriptHost`，这里只组装各自的上下文。
+///
+/// 写成自由函数而不是 `impl ScriptHost`：`ws.rs` 里也要给同一个类型加方法，
+/// 同 crate 内两个固有 impl 出现同名方法会直接编译失败。
 
-    fn script_error(&self, script_type: &str, message: String) {
-        self.emit_event(
-            "grpc:script-error",
-            json!({ "scriptType": script_type, "errorMessage": message, "errorContext": Value::Null }),
-        );
-    }
+fn hook_before_call_start(host: &ScriptHost) {
+    host.run_hook(SCRIPT_BEFORE_CALL_START, json!({}), None);
+}
 
-    /// 跑一个钩子；返回被 `req.setBody` 改写过的新消息（没有改动时 None）
-    fn run(
-        &self,
-        script_type: &str,
-        code: &str,
-        extra: Value,
-        message_index: Option<usize>,
-    ) -> Option<String> {
-        if code.trim().is_empty() {
-            return None;
-        }
-        let mut input = self.base.clone();
-        if let (Some(target), Some(extra)) = (input.as_object_mut(), extra.as_object()) {
-            // 变量要取「此刻」的值：前一个钩子 `bru.setVar` 写进来的必须能被后面看到
-            target.insert("vars".to_string(), json!(self.vars.lock().unwrap().clone()));
-            for (k, v) in extra {
-                target.insert(k.clone(), v.clone());
-            }
-        }
-        let outcome = match crate::scripts::run_script(code, &input) {
-            Ok(outcome) => outcome,
-            Err(e) => {
-                self.script_error(script_type, e);
-                return None;
-            }
-        };
-        if !outcome.errors.is_empty() {
-            self.script_error(script_type, outcome.errors.join("
-"));
-        }
-        if !outcome.vars.is_empty() {
-            let mut vars = self.vars.lock().unwrap();
-            for (k, v) in &outcome.vars {
-                vars.insert(k.clone(), v.clone());
-            }
-        }
-        if !outcome.tests.is_empty() {
-            let results: Vec<Value> = outcome
-                .tests
-                .iter()
-                .map(|t| {
-                    json!({
-                        "uid": t.uid,
-                        "description": t.description,
-                        "status": t.status,
-                        "error": t.error,
-                    })
-                })
-                .collect();
-            let mut payload = json!({ "scriptType": script_type, "results": results });
-            if let Some(index) = message_index {
-                payload["messageIndex"] = json!(index);
-            }
-            self.emit_event("grpc:test-results", payload);
-        }
-        outcome.body_override
-    }
+/// 发送前跑钩子；返回最终要发的消息文本
+fn hook_before_message_send(host: &ScriptHost, text: &str, index: usize) -> String {
+    let request = json!({
+        "url": host.base["request"]["url"],
+        "method": "GRPC",
+        "headers": host.base["request"]["headers"],
+        "body": { "mode": "json", "json": text },
+    });
+    host.run_hook(
+        SCRIPT_BEFORE_MESSAGE_SEND,
+        json!({ "request": request, "message": text, "messageIndex": index }),
+        Some(index),
+    )
+    .body
+    .unwrap_or_else(|| text.to_string())
+}
 
-    fn before_call_start(&self) {
-        self.run(SCRIPT_BEFORE_CALL_START, &self.scripts.before_call_start, json!({}), None);
-    }
+fn hook_after_message_receive(host: &ScriptHost, value: &Value, text: &str, index: usize) {
+    let response = json!({
+        "data": value,
+        "bodyText": text,
+        "status": 0,
+        "statusText": "",
+        "headers": {},
+        "duration": 0,
+        "size": text.len(),
+    });
+    host.run_hook(
+        SCRIPT_AFTER_MESSAGE_RECEIVE,
+        json!({ "response": response, "message": text, "messageIndex": index }),
+        Some(index),
+    );
+}
 
-    /// 发送前跑钩子；返回最终要发的消息文本
-    fn before_message_send(&self, text: &str, index: usize) -> String {
-        let request = json!({
-            "url": self.base["request"]["url"],
-            "method": "GRPC",
-            "headers": self.base["request"]["headers"],
-            "body": { "mode": "json", "json": text },
-        });
-        self.run(
-            SCRIPT_BEFORE_MESSAGE_SEND,
-            &self.scripts.before_message_send,
-            json!({ "request": request, "message": text, "messageIndex": index }),
-            Some(index),
-        )
-        .unwrap_or_else(|| text.to_string())
-    }
-
-    fn after_message_receive(&self, value: &Value, text: &str, index: usize) {
-        let response = json!({
-            "data": value,
-            "bodyText": text,
-            "status": 0,
-            "statusText": "",
-            "headers": {},
-            "duration": 0,
-            "size": text.len(),
-        });
-        self.run(
-            SCRIPT_AFTER_MESSAGE_RECEIVE,
-            &self.scripts.after_message_receive,
-            json!({ "response": response, "message": text, "messageIndex": index }),
-            Some(index),
-        );
-    }
-
-    fn after_call_end(&self) {
-        self.run(SCRIPT_AFTER_CALL_END, &self.scripts.after_call_end, json!({}), None);
-    }
+fn hook_after_call_end(host: &ScriptHost) {
+    host.run_hook(SCRIPT_AFTER_CALL_END, json!({}), None);
 }
 
 enum Cmd {
@@ -418,7 +354,7 @@ async fn run(spec: GrpcSpec, emit: Emit, on_exit: Arc<dyn Fn() + Send + Sync>, c
 
     // 脚本宿主：变量从 HTTP 那套（collection/env/runtime）继承下来
     let host = ScriptHost {
-        scripts: spec.scripts.clone(),
+        codes: spec.scripts.as_codes(),
         vars: Arc::new(Mutex::new(spec.vars.clone())),
         base: json!({
             "request": {
@@ -436,8 +372,10 @@ async fn run(spec: GrpcSpec, emit: Emit, on_exit: Arc<dyn Fn() + Send + Sync>, c
         emit: emit.clone(),
         rid: rid.clone(),
         cuid: cuid.clone(),
+        error_event: "grpc:script-error",
+        results_event: "grpc:test-results",
     };
-    host.before_call_start();
+    hook_before_call_start(&host);
 
     match (client_streaming, server_streaming) {
         (false, false) => unary(&mut grpc, path, codec(), &spec, &input_desc, &emit, &p3, &host).await,
@@ -445,7 +383,7 @@ async fn run(spec: GrpcSpec, emit: Emit, on_exit: Arc<dyn Fn() + Send + Sync>, c
         _ => streaming_call(&mut grpc, path, codec(), &spec, &input_desc, &emit, &p3, cmd_rx, server_streaming, &host).await,
     }
 
-    host.after_call_end();
+    hook_after_call_end(&host);
     finish(&emit, &p3);
     on_exit();
 }
@@ -485,7 +423,7 @@ async fn unary(
     host: &ScriptHost,
 ) {
     let text = spec.messages.first().cloned().unwrap_or_default();
-    let text = host.before_message_send(&text, 0);
+    let text = hook_before_message_send(host, &text, 0);
     let msg = match build_message(input, &text) {
         Ok(m) => m,
         Err(e) => {
@@ -518,7 +456,7 @@ async fn unary(
             let body: DynamicMessage = response.into_inner();
             let value = message_to_json(&body);
             let text = serde_json::to_string(&value).unwrap_or_default();
-            host.after_message_receive(&value, &text, 0);
+            hook_after_message_receive(host, &value, &text, 0);
             emit("grpc:response", p3(json!({ "res": value, "error": null })));
             emit("grpc:status", p3(json!({ "status": { "code": 0, "details": "", "metadata": {} } })));
         }
@@ -541,7 +479,7 @@ async fn server_streaming_call(
     host: &ScriptHost,
 ) {
     let text = spec.messages.first().cloned().unwrap_or_default();
-    let text = host.before_message_send(&text, 0);
+    let text = hook_before_message_send(host, &text, 0);
     let msg = match build_message(input, &text) {
         Ok(m) => m,
         Err(e) => {
@@ -569,7 +507,7 @@ async fn server_streaming_call(
             Ok(Some(msg)) => {
                 let value = message_to_json(&msg);
                 let text = serde_json::to_string(&value).unwrap_or_default();
-                host.after_message_receive(&value, &text, received);
+                hook_after_message_receive(host, &value, &text, received);
                 received += 1;
                 emit("grpc:response", p3(json!({ "res": value, "error": null })));
             }
@@ -602,8 +540,8 @@ async fn streaming_call(
     let mut initial: Vec<DynamicMessage> = Vec::new();
     for (index, text) in spec.messages.iter().enumerate() {
         // 每条出站消息都可以被 before-message-send 改写
-        let text = &host.before_message_send(text, index);
-        match build_message(input, text) {
+        let text = hook_before_message_send(host, text, index);
+        match build_message(input, &text) {
             Ok(m) => initial.push(m),
             Err(e) => {
                 emit("grpc:error", p3(json!({ "error": { "code": 3, "details": e.to_string() } })));
@@ -648,7 +586,7 @@ async fn streaming_call(
                 match cmd {
                     Some(Cmd::Message(text)) => {
                         // 手工「发送消息」同样要过 before-message-send
-                        let text = host.before_message_send(&text, sent_count);
+                        let text = hook_before_message_send(host, &text, sent_count);
                         sent_count += 1;
                         match build_message(input, &text) {
                             Ok(msg) => {
@@ -679,7 +617,7 @@ async fn streaming_call(
                     Ok(Some(msg)) => {
                         let value = message_to_json(&msg);
                         let text = serde_json::to_string(&value).unwrap_or_default();
-                        host.after_message_receive(&value, &text, received_count);
+                        hook_after_message_receive(host, &value, &text, received_count);
                         received_count += 1;
                         emit("grpc:response", p3(json!({ "res": value, "error": null })));
                         if !server_streaming {
@@ -721,7 +659,7 @@ mod script_hooks {
         let map: std::collections::HashMap<String, String> =
             vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         let host = ScriptHost {
-            scripts,
+            codes: scripts.as_codes(),
             vars: Arc::new(Mutex::new(map.clone())),
             base: json!({
                 "request": { "url": "127.0.0.1:50051", "method": "GRPC", "headers": [] },
@@ -735,6 +673,8 @@ mod script_hooks {
             emit,
             rid: "req-1".to_string(),
             cuid: "col-1".to_string(),
+            error_event: "grpc:script-error",
+            results_event: "grpc:test-results",
         };
         (host, events)
     }
@@ -756,7 +696,7 @@ mod script_hooks {
             ..Default::default()
         };
         let (host, _events) = host(scripts, &[]);
-        assert_eq!(host.before_message_send("{}", 0), r#"{"name":"bob"}"#);
+        assert_eq!(hook_before_message_send(&host, "{}", 0), r#"{"name":"bob"}"#);
     }
 
     #[test]
@@ -766,7 +706,7 @@ mod script_hooks {
             ..Default::default()
         };
         let (host, events) = host(scripts, &[]);
-        host.before_message_send("{}", 2);
+        hook_before_message_send(&host, "{}", 2);
 
         let payloads = find(&events, "grpc:test-results");
         assert_eq!(payloads.len(), 1, "应当只推一次 grpc:test-results");
@@ -790,7 +730,7 @@ mod script_hooks {
             ..Default::default()
         };
         let (host, events) = host(scripts, &[]);
-        host.after_message_receive(&json!({ "name": "bob" }), r#"{"name":"bob"}"#, 1);
+        hook_after_message_receive(&host, &json!({ "name": "bob" }), r#"{"name":"bob"}"#, 1);
 
         let payloads = find(&events, "grpc:test-results");
         assert_eq!(payloads.len(), 1);
@@ -807,7 +747,7 @@ mod script_hooks {
             ..Default::default()
         };
         let (host, events) = host(scripts, &[]);
-        host.after_message_receive(&json!({}), "{}", 0);
+        hook_after_message_receive(&host, &json!({}), "{}", 0);
 
         let payloads = find(&events, "grpc:test-results");
         assert_eq!(payloads.len(), 1);
@@ -827,7 +767,7 @@ mod script_hooks {
             ..Default::default()
         };
         let (host, events) = host(scripts, &[]);
-        host.before_call_start();
+        hook_before_call_start(&host);
 
         let payloads = find(&events, "grpc:script-error");
         assert_eq!(payloads.len(), 1);
@@ -843,16 +783,16 @@ mod script_hooks {
             ..Default::default()
         };
         let (host, _events) = host(scripts, &[]);
-        host.before_call_start();
-        assert_eq!(host.before_message_send("{}", 0), r#"{"token":"abc123"}"#);
+        hook_before_call_start(&host);
+        assert_eq!(hook_before_message_send(&host, "{}", 0), r#"{"token":"abc123"}"#);
     }
 
     #[test]
     fn empty_scripts_are_noops() {
         let (host, events) = host(GrpcScripts::default(), &[("server", "127.0.0.1")]);
-        host.before_call_start();
-        host.after_call_end();
-        assert_eq!(host.before_message_send("{}", 0), "{}");
+        hook_before_call_start(&host);
+        hook_after_call_end(&host);
+        assert_eq!(hook_before_message_send(&host, "{}", 0), "{}");
         assert!(events.lock().unwrap().is_empty());
     }
 }

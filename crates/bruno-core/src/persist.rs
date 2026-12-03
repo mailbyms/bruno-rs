@@ -137,7 +137,7 @@ pub fn request_yaml(existing: Option<&str>, item: &J) -> Result<String, String> 
         }
     }
 
-    // scripts：先剔除托管的类型（http 三个 + grpc 四个），保留其它类型（hooks 等）
+    // scripts：先剔除托管的类型（http 三个 + grpc 四个 + ws 三个），保留其它类型（hooks 等）
     let managed = [
         "before-request",
         "after-response",
@@ -146,6 +146,9 @@ pub fn request_yaml(existing: Option<&str>, item: &J) -> Result<String, String> 
         "grpc:before-message-send",
         "grpc:after-message-receive",
         "grpc:after-call-end",
+        "ws:before-connect",
+        "ws:before-message-send",
+        "ws:after-message-receive",
     ];
     let mut scripts: Vec<Y> = runtime
         .get("scripts")
@@ -184,6 +187,13 @@ pub fn request_yaml(existing: Option<&str>, item: &J) -> Result<String, String> 
             ("grpc:before-message-send", script_text(&["beforeMessageSend"])),
             ("grpc:after-message-receive", script_text(&["afterMessageReceive"])),
             ("grpc:after-call-end", script_text(&["afterCallEnd"])),
+            ("tests", tests()),
+        ]
+    } else if kind == "ws" {
+        vec![
+            ("ws:before-connect", script_text(&["beforeConnect"])),
+            ("ws:before-message-send", script_text(&["beforeMessageSend"])),
+            ("ws:after-message-receive", script_text(&["afterMessageReceive"])),
             ("tests", tests()),
         ]
     } else {

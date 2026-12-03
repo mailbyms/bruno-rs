@@ -15,6 +15,8 @@ import ResponseLayoutToggle from '../ResponseLayoutToggle';
 import ResponsiveTabs from 'ui/ResponsiveTabs';
 import WSMessagesList from './WSMessagesList';
 import WSResponseHeaders from './WSResponseHeaders';
+import TestResults from '../TestResults';
+import TestResultsLabel from '../TestResultsLabel';
 
 const WSResult = ({ response, item, collection }) => {
   return <WSMessagesList messages={response.responses || []} item={item} collection={collection} />;
@@ -42,6 +44,8 @@ const WSResponsePane = ({ item, collection }) => {
 
   const messagesCount = Array.isArray(response.responses) ? response.responses.length : 0;
   const headersCount = response.headers ? Object.keys(response.headers).length : 0;
+  // 脚本断言结果（main:ws:test-results 累加进来），按条展示
+  const testResults = response.testResults || [];
 
   const allTabs = useMemo(() => {
     return [
@@ -59,9 +63,14 @@ const WSResponsePane = ({ item, collection }) => {
         key: 'timeline',
         label: 'Timeline',
         indicator: null
+      },
+      {
+        key: 'tests',
+        label: <TestResultsLabel results={testResults} />,
+        indicator: null
       }
     ];
-  }, [messagesCount, headersCount]);
+  }, [messagesCount, headersCount, testResults]);
 
   const getTabPanel = (tab) => {
     switch (tab) {
@@ -73,6 +82,9 @@ const WSResponsePane = ({ item, collection }) => {
       }
       case 'timeline': {
         return <Timeline collection={collection} item={item} activeTabUid={activeTabUid} />;
+      }
+      case 'tests': {
+        return <TestResults item={item} results={testResults} />;
       }
       default: {
         return <div>404 | Not found</div>;

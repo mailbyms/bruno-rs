@@ -23,6 +23,7 @@ import toast from 'react-hot-toast';
 import mime from 'mime-types';
 import path from 'utils/common/path';
 import { getUniqueTagsFromItems } from 'utils/collections/index';
+import { isWsScriptHook } from 'utils/wsScripts';
 import { DEFAULT_HTTP_ITEM_SETTINGS, GRPC_SCRIPT_KEYS, SCRIPT_TYPES } from '@usebruno/common';
 import * as exampleReducers from './exampleReducers';
 import * as mockResponseEditorReducers from './mockResponseEditorReducers';
@@ -2139,6 +2140,28 @@ export const collectionsSlice = createSlice({
         }
       }
     },
+    // WS 的三个脚本钩子：与 gRPC 一样只写草稿，Ctrl+S 才落盘
+    updateWsScript: (state, action) => {
+      const { collectionUid, itemUid, hook, script } = action.payload;
+
+      if (!isWsScriptHook(hook)) {
+        return;
+      }
+
+      const collection = findCollectionByUid(state.collections, collectionUid);
+
+      if (collection) {
+        const item = findItemInCollection(collection, itemUid);
+
+        if (item && isItemARequest(item)) {
+          if (!item.draft) {
+            item.draft = cloneDeep(item);
+          }
+          item.draft.request.script = item.draft.request.script || {};
+          item.draft.request.script[hook] = script;
+        }
+      }
+    },
     updateRequestTests: (state, action) => {
       const collection = findCollectionByUid(state.collections, action.payload.collectionUid);
 
@@ -4221,6 +4244,28 @@ export const collectionsSlice = createSlice({
           updatedResponse.status = 'DISCONNECTING';
           updatedResponse.statusText = 'DISCONNECTING';
           break;
+
+        case 'testResults':
+          // 脚本断言结果：按条累积，带上 scriptType / messageIndex 便于定位到具体消息
+          updatedResponse.testResults = (currentResponse?.testResults || []).concat(
+            (eventData.results || []).map((result) => ({
+              ...result,
+              scriptType: eventData.scriptType,
+              messageIndex: eventData.messageIndex
+            }))
+          );
+          break;
+
+        case 'scriptError':
+          // 脚本语法/运行错误进消息流，和「发送失败」一样能被用户看到
+          updatedResponse.responses ||= [];
+          updatedResponse.responses.push({
+            type: 'error',
+            message: `[${eventData.scriptType || 'script'}] ${eventData.errorMessage || '脚本执行失败'}`,
+            timestamp: Date.now(),
+            seq: updatedResponse.responses.length
+          });
+          break;
       }
 
       item.response = updatedResponse;
@@ -4436,6 +4481,7 @@ export const {
   updateRequestScript,
   updateResponseScript,
   updateGrpcScript,
+  updateWsScript,
   updateRequestTests,
   updateRequestMethod,
   updateRequestProtoPath,

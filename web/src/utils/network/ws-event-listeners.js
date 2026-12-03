@@ -106,6 +106,25 @@ const useWsEventListeners = () => {
       dispatch(updateActiveConnectionsInStore(data));
     });
 
+    // Handle WebSocket script assertion results
+    const removeWsTestResultsListener = ipcRenderer.on('main:ws:test-results', (requestId, collectionUid, eventData) => {
+      dispatch(wsResponseReceived({
+        itemUid: requestId,
+        collectionUid: collectionUid,
+        eventType: 'testResults',
+        eventData
+      }));
+    });
+
+    const removeWsScriptErrorListener = ipcRenderer.on('main:ws:script-error', (requestId, collectionUid, eventData) => {
+      dispatch(wsResponseReceived({
+        itemUid: requestId,
+        collectionUid: collectionUid,
+        eventType: 'scriptError',
+        eventData
+      }));
+    });
+
     return () => {
       removeWsRequestSentListener();
       removeWsUpgradeListener();
@@ -117,6 +136,8 @@ const useWsEventListeners = () => {
       removeWsConnectingListener();
       removeWsDisconnectingListener();
       removeWsConnectionsChangedListener();
+      removeWsTestResultsListener();
+      removeWsScriptErrorListener();
     };
   }, [isElectron]);
 };

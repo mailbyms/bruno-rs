@@ -264,8 +264,11 @@ const PRELUDE: &str = r#"
     code: resImpl.status,
     status: resImpl.statusText || String(resImpl.status || ''),
     statusText: resImpl.statusText || '',
-    text: bodyText(),
-    body: bodyText(),
+    // Postman 里 `pm.response.text()` / `.json()` 都是方法；`bodyText` 留成属性，
+    // 给 Bruno 风格的 `res.getBodyText()` 之外再留一个直接读正文的口子。
+    text: () => bodyText(),
+    body: () => bodyText(),
+    bodyText: bodyText(),
     time: resImpl.duration || 0,
     responseTime: resImpl.duration || 0,
     size: resImpl.size || 0,

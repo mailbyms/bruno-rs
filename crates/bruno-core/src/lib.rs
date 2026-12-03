@@ -19,6 +19,7 @@ pub mod persist;
 pub mod postman;
 pub mod runner;
 pub mod runner_batch;
+pub mod script_host;
 pub mod scripts;
 pub mod tls;
 pub mod ws;
