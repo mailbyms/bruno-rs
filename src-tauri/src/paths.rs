@@ -56,6 +56,8 @@ pub struct DataLayout {
     pub cookies: PathBuf,
     pub snapshot: PathBuf,
     pub global_environments: PathBuf,
+    /// OAuth2 凭据缓存（对齐原版 electron-store 的 oauth2 存储）
+    pub oauth2: PathBuf,
 }
 
 pub fn layout(root: &PathBuf) -> DataLayout {
@@ -68,5 +70,6 @@ pub fn layout(root: &PathBuf) -> DataLayout {
         cookies: root.join("cookies.json"),
         snapshot: root.join("ui-snapshot.json"),
         global_environments: root.join("global-environments.json"),
+        oauth2: root.join("oauth2-credentials.json"),
     }
 }

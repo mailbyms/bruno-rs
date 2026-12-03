@@ -80,6 +80,17 @@ const COMMAND_MAP = {
   'renderer:refresh-oauth2-credentials': {
     cmd: 'refresh_oauth2_credentials', args: (a) => ({ payload: a[0] || {} })
   },
+  // 清缓存是三个位置参数（collectionUid, url, credentialsId）
+  'clear-oauth2-cache': {
+    cmd: 'clear_oauth2_cache',
+    args: (a) => ({ collectionUid: a[0] || '', url: a[1] || '', credentialsId: a[2] || '' })
+  },
+  'renderer:is-oauth2-authorization-request-in-progress': {
+    cmd: 'oauth2_authorization_in_progress', args: () => ({})
+  },
+  'renderer:cancel-oauth2-authorization-request': {
+    cmd: 'cancel_oauth2_authorization', args: () => ({})
+  },
   'send-http-request': {
     cmd: 'send_http_request',
     args: (a) => ({ input: { item: a[0], collection: a[1], environment: a[2], variables: a[3] } })

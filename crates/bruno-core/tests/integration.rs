@@ -98,6 +98,41 @@ impl MockServer {
                         vec![("Content-Type", "application/json")],
                         r#"{"access_token":"tok123","token_type":"Bearer","expires_in":3600}"#.to_string(),
                     )
+                } else if req.path.starts_with("/ntlm") {
+                    // 三段握手：无凭据 → 裸 NTLM；Type1 → Type2；Type3 → 200
+                    let auth = req.header("authorization");
+                    if !auth.starts_with("NTLM ") {
+                        (
+                            "401 Unauthorized",
+                            vec![("WWW-Authenticate", "NTLM")],
+                            r#"{"error":"auth required"}"#.into(),
+                        )
+                    } else {
+                        let raw = base64_decode(auth.trim_start_matches("NTLM ").trim());
+                        let msg_type = raw
+                            .as_ref()
+                            .filter(|r| r.len() >= 12)
+                            .map(|r| u32::from_le_bytes([r[8], r[9], r[10], r[11]]))
+                            .unwrap_or(0);
+                        if msg_type == 1 {
+                            // 分支里其它 header 都是 &'static str，这里同样借成静态
+                            let challenge: &'static str = Box::leak(ntlm_type2().into_boxed_str());
+                            (
+                                "401 Unauthorized",
+                                vec![("WWW-Authenticate", challenge)],
+                                r#"{"error":"need type3"}"#.into(),
+                            )
+                        } else {
+                            let echo = json!({
+                                "ok": true,
+                                "authorization": auth,
+                                "payload": base64_decode(auth.trim_start_matches("NTLM ").trim())
+                                    .map(|r| r.len())
+                                    .unwrap_or(0),
+                            });
+                            ("200 OK", vec![("Content-Type", "application/json")], echo.to_string())
+                        }
+                    }
                 } else if req.path.starts_with("/digest") {
                     if req.header("authorization").starts_with("Digest ") {
                         ("200 OK", vec![("Content-Type", "application/json")], r#"{"ok":true}"#.into())
@@ -464,4 +499,182 @@ async fn multipart_and_file_bodies_are_sent() {
     let last = server.requests().last().cloned().unwrap();
     assert_eq!(last.header("content-type"), "text/plain");
     assert_eq!(String::from_utf8_lossy(&last.body), "hello-upload");
+}
+
+// ---------------------------------------------------------------- NTLM / OAuth1 / EdgeGrid
+
+fn base64_decode(input: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.decode(input).ok()
+}
+
+/// 固定 server challenge 的 Type2，供 NTLM 握手测试使用。
+fn ntlm_type2() -> String {
+    use base64::Engine;
+    let mut msg = Vec::new();
+    msg.extend_from_slice(b"NTLMSSP\0");
+    msg.extend_from_slice(&2u32.to_le_bytes());
+    msg.extend_from_slice(&[0u8; 8]); // TargetNameFields（空）
+    msg.extend_from_slice(&0xA288_8201u32.to_le_bytes());
+    msg.extend_from_slice(&[0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]);
+    msg.extend_from_slice(&[0u8; 8]);
+    let info: [u8; 4] = [0, 0, 0, 0]; // MsvAvEOL
+    let offset = msg.len() + 8;
+    msg.extend_from_slice(&(info.len() as u16).to_le_bytes());
+    msg.extend_from_slice(&(info.len() as u16).to_le_bytes());
+    msg.extend_from_slice(&(offset as u32).to_le_bytes());
+    msg.extend_from_slice(&info);
+    format!(
+        "NTLM {}",
+        base64::engine::general_purpose::STANDARD.encode(&msg)
+    )
+}
+
+#[tokio::test]
+async fn ntlm_performs_three_step_handshake() {
+    let server = MockServer::start();
+    let item = json!({
+        "name": "ntlm",
+        "type": "http-request",
+        "request": {
+            "method": "GET",
+            "url": server.url("/ntlm/protected"),
+            "headers": [],
+            "body": { "mode": "none" },
+            "auth": { "mode": "ntlm", "ntlm": {
+                "username": "alice", "password": "secret", "domain": "CORP"
+            }}
+        }
+    });
+    let response = execute_request(input(item, &temp_dir("ntlm").to_string_lossy()))
+        .await
+        .unwrap();
+    assert_eq!(response.status, 200, "errors={:?}", response.script_errors);
+    let requests = server.requests();
+    // 客户端直接带 Type1 出门 → 服务端 Type2 → 客户端 Type3，两步即可
+    assert_eq!(requests.len(), 2, "NTLM 握手步数不对：{}", requests.len());
+    let first = base64_decode(requests[0].header("authorization").trim_start_matches("NTLM ").trim())
+        .expect("type1 base64");
+    assert_eq!(u32::from_le_bytes([first[8], first[9], first[10], first[11]]), 1);
+    let last_auth = requests.last().unwrap().header("authorization");
+    let raw = base64_decode(last_auth.trim_start_matches("NTLM ").trim()).expect("type3 base64");
+    assert_eq!(&raw[0..8], b"NTLMSSP\0");
+    assert_eq!(
+        u32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]),
+        3
+    );
+    // 用户名与域名以 UTF-16LE 出现在 Type3 报文里
+    let contains_utf16 = |needle: &str| {
+        let bytes: Vec<u8> = needle
+            .encode_utf16()
+            .flat_map(|u| u.to_le_bytes())
+            .collect();
+        raw.windows(bytes.len()).any(|w| w == bytes.as_slice())
+    };
+    assert!(contains_utf16("alice"), "Type3 里没有用户名");
+    assert!(contains_utf16("CORP"), "Type3 里没有域名");
+}
+
+#[tokio::test]
+async fn oauth1_signs_authorization_header() {
+    let server = MockServer::start();
+    let item = json!({
+        "name": "oauth1",
+        "type": "http-request",
+        "request": {
+            "method": "GET",
+            "url": server.url("/echo?a=1"),
+            "headers": [],
+            "body": { "mode": "none" },
+            "auth": { "mode": "oauth1", "oauth1": {
+                "consumerKey": "ck",
+                "consumerSecret": "cs",
+                "accessToken": "at",
+                "accessTokenSecret": "ats",
+                "signatureMethod": "HMAC-SHA1",
+                "timestamp": "1600000000",
+                "nonce": "fixednonce",
+                "version": "1.0",
+                "placement": "header"
+            }}
+        }
+    });
+    let response = execute_request(input(item, &temp_dir("oauth1").to_string_lossy()))
+        .await
+        .unwrap();
+    assert_eq!(response.status, 200);
+    let auth = server.requests()[0].header("authorization");
+    assert!(auth.starts_with("OAuth "), "{auth}");
+    assert!(auth.contains("oauth_consumer_key=\"ck\""), "{auth}");
+    assert!(auth.contains("oauth_nonce=\"fixednonce\""), "{auth}");
+    assert!(auth.contains("oauth_signature="), "{auth}");
+}
+
+#[tokio::test]
+async fn oauth1_body_placement_writes_form_body() {
+    let server = MockServer::start();
+    let item = json!({
+        "name": "oauth1-body",
+        "type": "http-request",
+        "request": {
+            "method": "POST",
+            "url": server.url("/echo"),
+            "headers": [],
+            "body": { "mode": "formUrlEncoded", "formUrlEncoded": [
+                { "name": "field", "value": "v1", "enabled": true }
+            ]},
+            "auth": { "mode": "oauth1", "oauth1": {
+                "consumerKey": "ck",
+                "consumerSecret": "cs",
+                "signatureMethod": "HMAC-SHA256",
+                "timestamp": "1600000000",
+                "nonce": "n1",
+                "placement": "body"
+            }}
+        }
+    });
+    let response = execute_request(input(item, &temp_dir("oauth1-body").to_string_lossy()))
+        .await
+        .unwrap();
+    assert_eq!(response.status, 200);
+    let req = &server.requests()[0];
+    assert_eq!(req.header("content-type"), "application/x-www-form-urlencoded");
+    let body = String::from_utf8_lossy(&req.body).to_string();
+    assert!(body.contains("field=v1"), "{body}");
+    assert!(body.contains("oauth_signature="), "{body}");
+    assert!(req.header("authorization").is_empty());
+}
+
+#[tokio::test]
+async fn edgegrid_adds_eg1_authorization_header() {
+    let server = MockServer::start();
+    let item = json!({
+        "name": "edgegrid",
+        "type": "http-request",
+        "request": {
+            "method": "POST",
+            "url": server.url("/identity-management/v1/users"),
+            "headers": [{ "name": "content-type", "value": "application/json", "enabled": true }],
+            "body": { "mode": "json", "json": "{\"a\":1}" },
+            "auth": { "mode": "akamai-edgegrid", "akamaiEdgegrid": {
+                "accessToken": "akab-access",
+                "clientToken": "akab-client",
+                "clientSecret": "s3cret",
+                "nonce": "fixed-nonce",
+                "timestamp": "20240102T03:04:05+0000",
+                "headersToSign": "content-type"
+            }}
+        }
+    });
+    let response = execute_request(input(item, &temp_dir("edgegrid").to_string_lossy()))
+        .await
+        .unwrap();
+    assert_eq!(response.status, 200, "errors={:?}", response.script_errors);
+    let auth = server.requests()[0].header("authorization");
+    assert!(
+        auth.starts_with(
+            "EG1-HMAC-SHA256 client_token=akab-client;access_token=akab-access;timestamp=20240102T03:04:05+0000;nonce=fixed-nonce;signature="
+        ),
+        "{auth}"
+    );
 }

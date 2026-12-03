@@ -6,6 +6,8 @@ compile_error!(
 
 mod commands;
 mod hubs;
+mod oauth2;
+mod oauth2_store;
 mod paths;
 mod state;
 mod watcher;
@@ -69,6 +71,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(state)
+        // OAuth2 授权进行状态（取消 / 进度查询）
+        .manage(oauth2::FlowState::default())
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
             commands::renderer_ready,
@@ -84,8 +88,11 @@ pub fn run() {
             commands::load_request,
             commands::save_request,
             commands::send_http_request,
-            commands::fetch_oauth2_credentials,
-            commands::refresh_oauth2_credentials,
+            commands::oauth2::fetch_oauth2_credentials,
+            commands::oauth2::refresh_oauth2_credentials,
+            commands::oauth2::clear_oauth2_cache,
+            commands::oauth2::oauth2_authorization_in_progress,
+            commands::oauth2::cancel_oauth2_authorization,
             commands::load_workspace_collections,
             commands::add_collection_to_workspace,
             commands::mount_workspace_scratch,

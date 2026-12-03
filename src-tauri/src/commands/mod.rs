@@ -7,6 +7,7 @@ pub mod files;
 pub mod fsops;
 pub mod git;
 pub mod grpc;
+pub mod oauth2;
 pub mod prefs;
 pub mod run;
 pub mod workspace;
@@ -363,59 +364,6 @@ fn strip_verbatim(path: PathBuf) -> PathBuf {
     path
 }
 
-/// UI「获取 OAuth2 Token」：payload = { itemUid, request, collection }
-/// 返回前端 `collectionAddOauth2CredentialsByUrl` 需要的完整形状
-#[tauri::command]
-pub async fn fetch_oauth2_credentials(payload: serde_json::Value) -> Result<serde_json::Value, String> {
-    oauth2_credentials(payload, false).await
-}
-
-#[tauri::command]
-pub async fn refresh_oauth2_credentials(payload: serde_json::Value) -> Result<serde_json::Value, String> {
-    oauth2_credentials(payload, true).await
-}
-
-async fn oauth2_credentials(payload: serde_json::Value, refresh: bool) -> Result<serde_json::Value, String> {
-    let request = payload.get("request").cloned().unwrap_or_default();
-    let collection_uid = payload
-        .get("collection")
-        .and_then(|c| c.get("uid"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let auth = request.get("auth").cloned().unwrap_or_default();
-    let mut cfg = auth.get("oauth2").cloned().unwrap_or_else(|| auth.clone());
-    if let Some(obj) = cfg.as_object_mut() {
-        obj.remove("mode");
-        if refresh {
-            obj.insert("grantType".into(), json!("refresh_token"));
-        }
-    }
-    let url = cfg
-        .get("accessTokenUrl")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    if url.is_empty() {
-        return Err("OAuth2 缺少 accessTokenUrl".into());
-    }
-    let credentials = bruno_core::fetch_oauth2_token_response(&cfg)
-        .await
-        .map_err(|e| format!("{e}"))?;
-    // credentialsId 用 URL 的短哈希，保证同一端点复用同一份缓存
-    let credentials_id = {
-        use sha2::{Digest, Sha256};
-        hex::encode(&Sha256::digest(url.as_bytes())[..4])
-    };
-    Ok(json!({
-        "credentials": credentials,
-        "url": url,
-        "collectionUid": collection_uid,
-        "credentialsId": credentials_id,
-        "debugInfo": {},
-    }))
-}
-
 /// 发请求：前端 send-http-request 的 Rust 等价。
 /// 这里负责三件命令层的事：套用偏好/cookie、把响应的 Set-Cookie 写回 jar、回推 Cookies 面板。
 #[tauri::command]
@@ -425,8 +373,17 @@ pub async fn send_http_request(
     input: SendRequestInput,
 ) -> Result<serde_json::Value, String> {
     let mut input = input;
+    // OAuth2：先用缓存 / 交互式授权把 token 备好（必须在合并 draft 之后读认证配置）
+    let merged_item = bruno_core::runner::merge_draft(&input.item);
+    let merged_collection = bruno_core::runner::merge_draft(&input.collection);
+    let token = oauth2::resolve_token_for_request(&app, &state, &merged_item, &merged_collection).await;
     if input.options.is_none() {
         input.options = Some(run::options_for(&state, &input.item));
+    }
+    if let Some(token) = token {
+        if let Some(options) = input.options.as_mut() {
+            options.oauth2_token = Some(token);
+        }
     }
     let response = execute_request(input)
         .await

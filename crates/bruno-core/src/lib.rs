@@ -1,5 +1,6 @@
 pub mod collection;
 pub mod cookies;
+pub mod edgegrid;
 pub mod envs;
 pub mod git;
 pub mod grpc;
@@ -10,6 +11,9 @@ pub mod import;
 pub mod interpolate;
 pub mod model;
 pub mod net;
+pub mod ntlm;
+pub mod oauth1;
+pub mod oauth2;
 pub mod ops;
 pub mod persist;
 pub mod postman;

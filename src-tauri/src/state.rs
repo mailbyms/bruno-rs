@@ -90,6 +90,8 @@ pub struct AppState {
     pub ws_hub: std::sync::Arc<crate::hubs::WsHub>,
     /// 活跃的 gRPC 调用（requestId -> 调用）
     pub grpc_hub: std::sync::Arc<crate::hubs::GrpcHub>,
+    /// OAuth2 凭据缓存（按 collectionUid + credentialsId 复用 token）
+    pub oauth2_store: Mutex<crate::oauth2_store::Store>,
 }
 
 impl AppState {
@@ -125,6 +127,7 @@ impl AppState {
         let cookies = std::fs::read_to_string(&layout.cookies)
             .map(|raw| CookieJar::from_json(&raw))
             .unwrap_or_default();
+        let oauth2_store = crate::oauth2_store::Store::load(&layout.oauth2);
         let _ = std::fs::write(
             &layout.log,
             format!(
@@ -147,6 +150,7 @@ impl AppState {
             watchers: Mutex::new(HashMap::new()),
             ws_hub: std::sync::Arc::new(crate::hubs::WsHub::new()),
             grpc_hub: std::sync::Arc::new(crate::hubs::GrpcHub::new()),
+            oauth2_store: Mutex::new(oauth2_store),
         })
     }
 
@@ -156,6 +160,11 @@ impl AppState {
             &self.layout.preferences,
             serde_json::to_string_pretty(&*prefs).unwrap_or_default(),
         );
+    }
+
+    pub fn save_oauth2(&self) {
+        let store = self.oauth2_store.lock().unwrap();
+        store.save(&self.layout.oauth2);
     }
 
     pub fn save_cookies(&self) {

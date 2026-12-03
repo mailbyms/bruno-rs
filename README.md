@@ -23,9 +23,14 @@
   `pm.request.{url,method,headers,body}`、`pm.info.*`，以及旧版 `postman.setEnvironmentVariable`。
   变量增量通过 `runtimeVariables` 回传并合并到 collection，跨请求可用；
   历史 `bru.*` / `req.*` / `res.*` / `test()` / `expect()` 仍可用。
-- **认证**：digest（RFC 7616 MD5，401 挑战后重试）、OAuth2（client_credentials / password / refresh_token，
-  token 走 header 或 query）、AWS SigV4、WSSE；basic/bearer/apikey 继续可用。UI 的「获取 Token」按钮已接
-  `renderer:fetch-oauth2-credentials` / `refresh-oauth2-credentials`。
+- **认证**：basic / bearer / apikey / digest（RFC 7616 MD5，401 挑战后重试）/ WSSE /
+  AWS SigV4 / **NTLMv2**（Type1→Type2→Type3 握手，自实现 MD4）/ **OAuth1a**（HMAC-SHA1/256/512、PLAINTEXT，
+  header/query/body 三种放置，可选 body hash）/ **Akamai EdgeGrid**（EG1-HMAC-SHA256）。
+  OAuth2 支持 client_credentials / password / refresh_token / **authorization_code（含 PKCE）** /
+  **implicit**：授权码默认起 127.0.0.1 回环服务收 `code`，填了 callbackUrl 或 implicit 时用应用内授权窗口
+  拦截回调（可在偏好里勾选系统浏览器）；token 按 `collectionUid + credentialsId` 缓存在
+  `<data>/oauth2-credentials.json`，发送请求时自动复用、过期按 `autoRefreshToken` / `autoFetchToken` 处理，
+  「清除缓存」「取消授权」「是否授权中」都已接 `renderer:*` 通道。
 - **请求体**：multipart-form（text/file，文件路径相对集合目录解析）与 file/binary。
 - **UI 结果**：Tests 页签显示 tests / assertions / before-request / after-response 四组结果，页签角标为总数。
 
@@ -225,10 +230,13 @@ node scripts/verify-batch3.mjs        # 里程碑 4：集合设置 / UI 快照 /
 node scripts/verify-m2.mjs            # 里程碑 2：脚本 → Tests 角标 → 保存/重载 → multipart
 node scripts/verify-ws-grpc.mjs       # 里程碑 5：WS 连接/收发/断开 + gRPC 方法枚举/示例消息/错误事件（CDP 9244）
 node scripts/verify-import.mjs        # Postman 导入（IPC 链路：转换 → 落盘 → 发请求）
+node scripts/verify-quit-files.mjs    # 关闭确认 / 响应另存为 / 瞬时请求另存
+node scripts/verify-oauth2.mjs        # OAuth2 授权码（回环回调 + PKCE）/ implicit / 取消 / 清缓存 / 发送复用
 node scripts/verify-import-ui.mjs     # Postman 导入（真实 UI：菜单 → 选文件 → Import → 发请求）
 node scripts/probe-startup.mjs        # 启动期控制台错误（应为空）
-node scripts/verify-i18n.mjs          # 界面中文化回归（无需启动应用，67 项）
-cargo test -p bruno-core              # 57 个测试（38 单测 + 6 核心 + 7 集成 + 6 WS/gRPC，其中 2 项验证 pm.*）
+node scripts/verify-i18n.mjs          # 界面中文化回归（无需启动应用，92 项）
+cargo test -p bruno-core              # 89 个测试（64 单测 + 6 核心 + 13 集成 + 6 WS/gRPC）
+                                     # 含 NTLMv2 / OAuth1 / EdgeGrid / OAuth2 签名与握手向量
 ```
 
 `verify-ws-grpc.mjs`（27 项断言）前置：`node scripts/ws-echo-server.mjs` +
@@ -442,8 +450,11 @@ cargo test -p bruno-core              # 57 个测试（38 单测 + 6 核心 + 7 
 - **脚本**：提供 Postman `pm.*` 兼容子集与旧版 `postman.*`，但不做真正的 Postman SDK 全量复刻：
   无 `require` / `Buffer` / 异步 `await`；`pm.sendRequest`、`bru.runRequest`、`bru.sendRequest` 未实现。
   脚本错误会作为一条失败 test 显示，不中断请求。
-- **认证**：NTLM、OAuth1、Akamai EdgeGrid 仍是占位；OAuth2 的 authorization_code / implicit
-  需要浏览器回调，未接；AWSv4 的 multipart 请求体使用 `UNSIGNED-PAYLOAD`。
+- **认证**：OAuth1 的 RSA-SHA1/256/512 签名未实现（需私钥解析，会给出明确报错，HMAC 系列可用）；
+  NTLM 只做 NTLMv2 用户名/密码，不支持 NTLMv1 / 会话密钥 / 证书；NTLM 依赖 reqwest 复用同一条连接，
+  个别只在单连接内保持挑战的服务端可能需要重试；WS / gRPC 只支持 basic/bearer/apikey/wsse/oauth2
+  （OAuth1 / EdgeGrid 签名要 URL 与 body，未接；OAuth2 在 WS / gRPC 下只走
+  client_credentials / password，授权码与 implicit 需先用 HTTP 请求取 Token）；AWSv4 的 multipart 请求体使用 `UNSIGNED-PAYLOAD`。
 - **请求体**：GraphQL body 未处理；file 请求体只发送选中的第一条。
 - **导入**：只支持 Postman 集合（`.json`）与 Bruno / OpenCollection 集合 zip；Postman 环境文件
   （`.postman_environment.json`）、Insomnia / OpenAPI / WSDL 导入未接；`preserveScripts` 选项被忽略
@@ -479,6 +490,7 @@ cargo test -p bruno-core              # 57 个测试（38 单测 + 6 核心 + 7 
 | `renderer:mount-workspace-scratch` | `mount_workspace_scratch` |
 | `renderer:load-request` / `renderer:save-request` | `load_request` / `save_request` |
 | `renderer:fetch-oauth2-credentials` / `refresh-oauth2-credentials` | `fetch_oauth2_credentials` / `refresh_oauth2_credentials` |
+| `clear-oauth2-cache` / `renderer:is-oauth2-authorization-request-in-progress` / `renderer:cancel-oauth2-authorization-request` | `clear_oauth2_cache` / `oauth2_authorization_in_progress` / `cancel_oauth2_authorization` |
 | `renderer:convert-postman-to-bruno` | `convert_postman_to_bruno` |
 | `renderer:import-collection` | `import_collection` |
 | `send-http-request` / `cancel-http-request` | `send_http_request` / `cancel_http_request` |

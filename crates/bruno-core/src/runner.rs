@@ -54,6 +54,10 @@ pub struct RequestOptions {
     /// 不参与序列化，只在本进程内传递。
     #[serde(skip)]
     pub cookie_hook: CookieHook,
+    /// 命令层已经拿到的 OAuth2 access token（授权码 / implicit 这类交互式流程），
+    /// 内核在 auth 配置没有 accessToken 时用它，避免在核心层开授权窗口。
+    #[serde(default)]
+    pub oauth2_token: Option<String>,
 }
 
 /// `Arc<dyn Fn>` 的 Debug 包装，让 `RequestOptions` 仍可 derive Debug
@@ -145,7 +149,7 @@ fn shallow_overlay(base: Option<&serde_json::Value>, overlay: &serde_json::Value
 /// 后端只读 `request`/`root` 就会拿到**上一次保存的旧值**——表现是
 /// 「认证方式下拉已经选了 Bearer / token 已填，发出去的请求却没有 Authorization」，
 /// 改 header、body、query、变量也一样不生效。入口统一合并一次，后续只看生效结构。
-fn merge_draft(node: &serde_json::Value) -> serde_json::Value {
+pub fn merge_draft(node: &serde_json::Value) -> serde_json::Value {
     let Some(src) = node.as_object() else {
         return node.clone();
     };
@@ -275,7 +279,16 @@ pub(crate) fn parse_ui_auth(value: &serde_json::Value) -> Option<Auth> {
     if mode == "inherit" {
         return Some(Auth::Inherit("inherit".into()));
     }
-    let cfg = auth_config(value, mode);
+    let cfg = if mode == "akamai-edgegrid" {
+        // UI 存的键是 camelCase 的 `akamaiEdgegrid`，而 mode 名带连字符
+        value
+            .get("akamaiEdgegrid")
+            .filter(|v| v.is_object())
+            .cloned()
+            .unwrap_or_else(|| auth_config(value, mode))
+    } else {
+        auth_config(value, mode)
+    };
     let s = |key: &str| cfg.get(key).and_then(|v| v.as_str()).unwrap_or("").to_string();
     let typed = match mode {
         "basic" => AuthTyped::Basic {
@@ -359,7 +372,10 @@ fn collect_item_trail<'a>(
 
 /// `auth: inherit` 的后端解析，语义对齐前端 `utils/auth.js#getEffectiveAuthSource`：
 /// 由深到浅取第一个声明了具体认证的祖先文件夹，都没有就回落到集合根认证。
-fn inherited_auth(item: &serde_json::Value, collection: &serde_json::Value) -> Option<Auth> {
+fn ancestor_ui_auth<'a>(
+    item: &serde_json::Value,
+    collection: &'a serde_json::Value,
+) -> Option<&'a serde_json::Value> {
     let uid = item.get("uid").and_then(|v| v.as_str()).unwrap_or("");
     let mut trail: Vec<&serde_json::Value> = Vec::new();
     let found = !uid.is_empty()
@@ -378,15 +394,37 @@ fn inherited_auth(item: &serde_json::Value, collection: &serde_json::Value) -> O
             match parse_ui_auth(auth) {
                 // 文件夹自己也是 inherit / none：继续往上找
                 None | Some(Auth::Inherit(_)) => continue,
-                other => return other,
+                _ => return Some(auth),
             }
         }
     }
-    let root_auth = collection.get("root").and_then(node_ui_auth)?;
-    match parse_ui_auth(root_auth) {
+    collection.get("root").and_then(node_ui_auth)
+}
+
+fn inherited_auth(item: &serde_json::Value, collection: &serde_json::Value) -> Option<Auth> {
+    let auth = ancestor_ui_auth(item, collection)?;
+    match parse_ui_auth(auth) {
         // 集合根也是 inherit 就真的没有可继承的认证，按无认证处理（避免自引用死循环）
         None | Some(Auth::Inherit(_)) => None,
         other => other,
+    }
+}
+
+/// 给命令层（取 OAuth2 token 之类）用的公开入口：返回 item 实际生效的 **UI 形状** auth。
+/// 自己的 auth 不是 inherit / none 就用它，否则沿祖先链找，最后回落集合根。
+pub fn effective_ui_auth(
+    item: &serde_json::Value,
+    collection: &serde_json::Value,
+) -> Option<serde_json::Value> {
+    let own = node_ui_auth(item);
+    let mode = own
+        .and_then(|a| a.get("mode"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("none");
+    match mode {
+        "inherit" => ancestor_ui_auth(item, collection).cloned(),
+        "none" | "" => None,
+        _ => own.cloned(),
     }
 }
 
@@ -650,6 +688,8 @@ pub async fn execute_request(mut input: SendRequestInput) -> anyhow::Result<Exec
     // ---------- 认证：先处理不需要请求体的 ----------
     let mut extra_headers: Vec<(String, String)> = Vec::new();
     let mut digest_auth: Option<(String, String)> = None;
+    // NTLM 需要 401 挑战后二次发送，凭据先存下来
+    let mut ntlm_auth: Option<(String, String, String)> = None;
     let client = build_client(&item, input.options.as_ref())?;
 
     if let Some(Auth::Typed(auth)) = &http.auth {
@@ -688,25 +728,54 @@ pub async fn execute_request(mut input: SendRequestInput) -> anyhow::Result<Exec
                     extra_headers.push(("x-wsse".into(), header));
                 }
             }
-            AuthTyped::OAuth2(cfg) => match fetch_oauth2_token(&client, cfg, &vars).await {
-                Ok(token) => {
-                    let placement = cfg.get("tokenPlacement").and_then(|v| v.as_str()).unwrap_or("header");
-                    if placement == "url" {
-                        let key = cfg.get("tokenQueryKey").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("access_token");
-                        let mut parsed = url::Url::parse(&url)?;
-                        parsed.query_pairs_mut().append_pair(key, &token);
-                        url = parsed.to_string();
-                    } else {
-                        let prefix = cfg
-                            .get("tokenHeaderPrefix")
-                            .and_then(|v| v.as_str())
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or("Bearer");
-                        extra_headers.push(("authorization".into(), format!("{prefix} {token}")));
+            AuthTyped::OAuth2(cfg) => {
+                // 交互式流程的 token 由命令层先拿到，这里只在配置没有 token 时补进去
+                let mut cfg = cfg.clone();
+                let has_token = cfg
+                    .get("accessToken")
+                    .and_then(|v| v.as_str())
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false);
+                if !has_token {
+                    if let Some(token) = input.options.as_ref().and_then(|o| o.oauth2_token.clone()) {
+                        if let Some(obj) = cfg.as_object_mut() {
+                            obj.insert("accessToken".into(), serde_json::json!(token));
+                        }
                     }
                 }
-                Err(e) => script_errors.push(format!("OAuth2 获取 token 失败：{e}")),
-            },
+                let cfg = &cfg;
+                match fetch_oauth2_token(&client, cfg, &vars).await {
+                    Ok(token) => {
+                        let placement = cfg.get("tokenPlacement").and_then(|v| v.as_str()).unwrap_or("header");
+                        if placement == "url" {
+                            let key = cfg.get("tokenQueryKey").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("access_token");
+                            let mut parsed = url::Url::parse(&url)?;
+                            parsed.query_pairs_mut().append_pair(key, &token);
+                            url = parsed.to_string();
+                        } else {
+                            let prefix = cfg
+                                .get("tokenHeaderPrefix")
+                                .and_then(|v| v.as_str())
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or("Bearer");
+                            extra_headers.push(("authorization".into(), format!("{prefix} {token}")));
+                        }
+                    }
+                    Err(e) => script_errors.push(format!("OAuth2 获取 token 失败：{e}")),
+                }
+            }
+            AuthTyped::Ntlm { username, password, domain } => {
+                let u = interpolate(username.as_deref().unwrap_or(""), &vars);
+                let p = interpolate(password.as_deref().unwrap_or(""), &vars);
+                let d = interpolate(domain.as_deref().unwrap_or(""), &vars);
+                if u.is_empty() {
+                    script_errors.push("NTLM：username 为空，已跳过认证".into());
+                } else {
+                    ntlm_auth = Some((u, p, d));
+                    // 先发 Type1；服务端随后在 401 里给出 Type2 挑战
+                    extra_headers.push(("authorization".into(), format!("NTLM {}", crate::ntlm::negotiate())));
+                }
+            }
             AuthTyped::AwsV4 {
                 access_key_id,
                 secret_access_key,
@@ -723,7 +792,7 @@ pub async fn execute_request(mut input: SendRequestInput) -> anyhow::Result<Exec
     }
 
     // ---------- body ----------
-    let body = build_body(&item, &vars, &base, body_override.as_deref(), &mut headers)?;
+    let mut body = build_body(&item, &vars, &base, body_override.as_deref(), &mut headers)?;
 
     // ---------- awsv4 签名（需要 payload hash） ----------
     if let Some(Auth::Typed(AuthTyped::AwsV4 {
@@ -773,6 +842,68 @@ pub async fn execute_request(mut input: SendRequestInput) -> anyhow::Result<Exec
         }
     }
 
+    // ---------- OAuth1 / EdgeGrid 签名（都要看最终 body） ----------
+    if let Some(Auth::Typed(typed)) = &http.auth {
+        let all_headers: Vec<(String, String)> = headers
+            .iter()
+            .chain(extra_headers.iter())
+            .cloned()
+            .collect();
+        match typed {
+            AuthTyped::OAuth1(cfg_json) => {
+                let cfg = crate::oauth1::config_from_json(cfg_json, &vars);
+                let form_pairs = match &body {
+                    BodyPayload::Form(pairs) => Some(pairs.clone()),
+                    _ => None,
+                };
+                let text = body_text(&body);
+                match crate::oauth1::sign(
+                    &cfg,
+                    &method,
+                    &url,
+                    &all_headers,
+                    form_pairs.as_deref(),
+                    text.as_deref(),
+                ) {
+                    Ok(signed) => {
+                        if let Some(auth) = signed.authorization {
+                            extra_headers.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
+                            extra_headers.push(("authorization".into(), auth));
+                        }
+                        if !signed.query_params.is_empty() {
+                            match set_query_params(&url, &signed.query_params) {
+                                Ok(next) => url = next,
+                                Err(e) => script_errors.push(format!("OAuth1 参数写入 URL 失败：{e}")),
+                            }
+                        }
+                        if !signed.body_params.is_empty() {
+                            body = apply_body_params(body, &signed.body_params, &mut headers);
+                        }
+                    }
+                    Err(e) => script_errors.push(format!("OAuth1 签名失败：{e}")),
+                }
+            }
+            AuthTyped::EdgeGrid(cfg_json) => {
+                let text = body_text(&body);
+                match crate::edgegrid::sign(
+                    cfg_json,
+                    &vars,
+                    &method,
+                    &url,
+                    &all_headers,
+                    text.as_deref(),
+                ) {
+                    Ok(header) => {
+                        extra_headers.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
+                        extra_headers.push(("authorization".into(), header));
+                    }
+                    Err(e) => script_errors.push(format!("EdgeGrid 签名失败：{e}")),
+                }
+            }
+            _ => {}
+        }
+    }
+
     let prepared = Prepared {
         method: method.clone(),
         url: url.clone(),
@@ -787,6 +918,43 @@ pub async fn execute_request(mut input: SendRequestInput) -> anyhow::Result<Exec
         // 真正的根因（相对 URL / 非法 header / TLS）在 Caused by 里。
         Err(e) => return Ok(error_response(&started, format!("{e:#}"))),
     };
+
+    // NTLM：401 挑战 → Type3（Type1 已在 extra_headers 里发出）
+    if response.status().as_u16() == 401 {
+        if let Some((username, password, domain)) = ntlm_auth.take() {
+            let mut challenges = www_authenticate(&response);
+            for _ in 0..3 {
+                let type2 = challenges
+                    .iter()
+                    .find_map(|h| crate::ntlm::challenge_value(h));
+                let value = match type2 {
+                    Some(challenge) => match crate::ntlm::authenticate(&challenge, &username, &password, &domain) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            script_errors.push(format!("NTLM 认证失败：{e}"));
+                            break;
+                        }
+                    },
+                    // 服务端只回裸 `NTLM`：再发一次 Type1
+                    None if challenges.iter().any(|h| crate::ntlm::is_ntlm_challenge(h)) => {
+                        crate::ntlm::negotiate()
+                    }
+                    None => break,
+                };
+                let mut retry_headers = extra_headers.clone();
+                retry_headers.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
+                retry_headers.push(("authorization".into(), format!("NTLM {value}")));
+                match send_prepared(&client, &prepared, &retry_headers).await {
+                    Ok(r) => response = r,
+                    Err(e) => return Ok(error_response(&started, format!("{e:#}"))),
+                }
+                if response.status().as_u16() != 401 {
+                    break;
+                }
+                challenges = www_authenticate(&response);
+            }
+        }
+    }
 
     // digest：401 挑战后重试一次
     if response.status().as_u16() == 401 {
@@ -1206,6 +1374,97 @@ fn guess_content_type(path: &Path) -> &'static str {
     }
 }
 
+// ============================================================================
+// 认证辅助（OAuth1 / NTLM）
+// ============================================================================
+
+fn encode_form_pairs(pairs: &[(String, String)]) -> String {
+    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+    for (k, v) in pairs {
+        serializer.append_pair(k, v);
+    }
+    serializer.finish()
+}
+
+/// 实际会发出去的 body 文本（签名 / body hash 用）。
+fn body_text(body: &BodyPayload) -> Option<String> {
+    match body {
+        BodyPayload::None => None,
+        BodyPayload::Bytes(bytes) => Some(String::from_utf8_lossy(bytes).to_string()),
+        BodyPayload::Form(pairs) => Some(encode_form_pairs(pairs)),
+        BodyPayload::Multipart(_) => None,
+    }
+}
+
+fn set_header(headers: &mut Vec<(String, String)>, name: &str, value: &str) {
+    if let Some(slot) = headers.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case(name)) {
+        slot.1 = value.to_string();
+    } else {
+        headers.push((name.to_string(), value.to_string()));
+    }
+}
+
+/// OAuth1 placement=body：`oauth_*` 参数并进 form-urlencoded 请求体（同名覆盖）。
+fn apply_body_params(
+    body: BodyPayload,
+    params: &[(String, String)],
+    headers: &mut Vec<(String, String)>,
+) -> BodyPayload {
+    let content_type = headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+        .map(|(_, v)| v.to_ascii_lowercase())
+        .unwrap_or_default();
+    let mut pairs: Vec<(String, String)> = match body {
+        BodyPayload::Form(pairs) => pairs,
+        BodyPayload::Bytes(bytes) if content_type.contains("x-www-form-urlencoded") => {
+            url::form_urlencoded::parse(&bytes)
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect()
+        }
+        _ => Vec::new(),
+    };
+    for (k, v) in params {
+        pairs.retain(|(name, _)| name != k);
+        pairs.push((k.clone(), v.clone()));
+    }
+    set_header(headers, "content-type", "application/x-www-form-urlencoded");
+    BodyPayload::Bytes(encode_form_pairs(&pairs).into_bytes())
+}
+
+/// 把参数写进 URL（同名覆盖，语义对齐 `URLSearchParams.set`）。
+fn set_query_params(url: &str, params: &[(String, String)]) -> anyhow::Result<String> {
+    let mut parsed = url::Url::parse(url)?;
+    let existing: Vec<(String, String)> = parsed
+        .query_pairs()
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    let names: Vec<&str> = params.iter().map(|(k, _)| k.as_str()).collect();
+    parsed.set_query(None);
+    {
+        let mut q = parsed.query_pairs_mut();
+        for (k, v) in existing {
+            if !names.contains(&k.as_str()) {
+                q.append_pair(&k, &v);
+            }
+        }
+        for (k, v) in params {
+            q.append_pair(k, v);
+        }
+    }
+    Ok(parsed.to_string())
+}
+
+fn www_authenticate(response: &reqwest::Response) -> Vec<String> {
+    response
+        .headers()
+        .get_all("www-authenticate")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .map(|s| s.to_string())
+        .collect()
+}
+
 async fn send_prepared(
     client: &reqwest::Client,
     prepared: &Prepared,
@@ -1532,14 +1791,27 @@ pub(crate) async fn fetch_oauth2_token(
     cfg: &serde_json::Value,
     vars: &Vars,
 ) -> anyhow::Result<String> {
+    let grant = crate::oauth2::grant(cfg);
+    // 授权码 / implicit 的 token 是交互式拿的：命令层已经把它塞进 accessToken
+    if matches!(grant.as_str(), "authorization_code" | "implicit") {
+        let preset = cfg
+            .get("accessToken")
+            .and_then(|v| v.as_str())
+            .map(|v| interpolate(v, vars))
+            .unwrap_or_default();
+        if !preset.is_empty() {
+            return Ok(preset);
+        }
+        if grant == "implicit" {
+            anyhow::bail!("implicit 流程暂无 token，请先在 OAuth2 面板点「获取 Token」");
+        }
+        let code = cfg.get("code").and_then(|v| v.as_str()).unwrap_or("");
+        if code.is_empty() {
+            anyhow::bail!("authorization_code 流程暂无 token，请先在 OAuth2 面板点「获取 Token」");
+        }
+    }
     let json = oauth2_token_json(client, cfg, vars).await?;
-    let token = if cfg.get("tokenSource").and_then(|v| v.as_str()) == Some("id_token") {
-        json.get("id_token").and_then(|v| v.as_str())
-    } else {
-        json.get("access_token").and_then(|v| v.as_str()).or_else(|| json.get("id_token").and_then(|v| v.as_str()))
-    };
-    token
-        .map(|s| s.to_string())
+    crate::oauth2::pick_token(cfg, &json)
         .ok_or_else(|| anyhow::anyhow!("token 响应缺少 access_token"))
 }
 
@@ -1549,83 +1821,38 @@ pub async fn oauth2_token_json(
     cfg: &serde_json::Value,
     vars: &Vars,
 ) -> anyhow::Result<serde_json::Value> {
-    let get = |k: &str| {
-        cfg.get(k)
+    let grant = crate::oauth2::grant(cfg);
+    if grant == "implicit" {
+        let token = cfg
+            .get("accessToken")
             .and_then(|v| v.as_str())
-            .map(|s| interpolate(s, vars))
-            .unwrap_or_default()
-    };
-    let grant = get("grantType");
-    let grant = if grant.is_empty() { "client_credentials".to_string() } else { grant };
-    let token_url = get("accessTokenUrl");
-    if token_url.is_empty() {
-        anyhow::bail!("缺少 accessTokenUrl");
-    }
-    let client_id = get("clientId");
-    let client_secret = get("clientSecret");
-    let mut form: Vec<(String, String)> = vec![("grant_type".into(), grant.clone())];
-    match grant.as_str() {
-        "client_credentials" => {
-            form.push(("client_id".into(), client_id.clone()));
-            form.push(("client_secret".into(), client_secret.clone()));
-            let scope = get("scope");
-            if !scope.is_empty() {
-                form.push(("scope".into(), scope));
-            }
+            .map(|v| interpolate(v, vars))
+            .unwrap_or_default();
+        if token.is_empty() {
+            anyhow::bail!("implicit 流程没有 token 端点，请先完成授权");
         }
-        "password" => {
-            form.push(("username".into(), get("username")));
-            form.push(("password".into(), get("password")));
-            if !client_id.is_empty() {
-                form.push(("client_id".into(), client_id.clone()));
-            }
-            if !client_secret.is_empty() {
-                form.push(("client_secret".into(), client_secret.clone()));
-            }
-            let scope = get("scope");
-            if !scope.is_empty() {
-                form.push(("scope".into(), scope));
-            }
-        }
-        "refresh_token" => {
-            let token = get("refreshToken");
-            if token.is_empty() {
-                anyhow::bail!("refresh_token grant 缺少 refreshToken");
-            }
-            form.push(("refresh_token".into(), token));
-            if !client_id.is_empty() {
-                form.push(("client_id".into(), client_id.clone()));
-            }
-        }
-        other => anyhow::bail!("暂不支持的 grant_type：{other}"),
+        return Ok(serde_json::json!({
+            "access_token": token,
+            "token_type": cfg.get("tokenHeaderPrefix").and_then(|v| v.as_str()).unwrap_or("Bearer"),
+        }));
     }
-    if let Some(extra) = cfg.get("additionalParameters").and_then(|v| v.as_array()) {
-        for entry in extra {
-            if entry.get("enabled").and_then(|v| v.as_bool()) == Some(false) {
-                continue;
-            }
-            let name = entry.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            if name.is_empty() {
-                continue;
-            }
-            form.push((name.to_string(), interpolate(entry.get("value").and_then(|v| v.as_str()).unwrap_or(""), vars)));
-        }
-    }
-
-    let mut request = client.post(&token_url);
-    if cfg.get("credentialsPlacement").and_then(|v| v.as_str()) == Some("basic_auth_header") {
-        request = request.basic_auth(&client_id, Some(&client_secret));
-        form.retain(|(k, _)| k != "client_id" && k != "client_secret");
-    }
-    let response = request.form(&form).send().await?;
-    let status = response.status();
-    let text = response.text().await.unwrap_or_default();
-    if !status.is_success() {
-        anyhow::bail!("token 端点返回 {status}：{text}");
-    }
-    let json: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|e| anyhow::anyhow!("token 响应不是 JSON：{e}；{text}"))?;
-    Ok(json)
+    let code = cfg
+        .get("code")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let verifier = cfg
+        .get("codeVerifier")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let form = crate::oauth2::build_form(cfg, vars, &grant, code.as_deref(), verifier.as_deref())
+        .map_err(|e| anyhow::anyhow!(e))?;
+    let tab = if grant == "refresh_token" { "refresh" } else { "token" };
+    let result = crate::oauth2::post_token(client, cfg, vars, &grant, tab, form)
+        .await
+        .map_err(|e| anyhow::anyhow!(e))?;
+    Ok(result.json)
 }
 
 /// 供 UI 直接使用的入口：自建 client，不插值
