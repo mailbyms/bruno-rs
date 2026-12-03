@@ -81,6 +81,9 @@ pub struct AppState {
     pub cookies: std::sync::Arc<Mutex<CookieJar>>,
     /// 集合 Runner 的取消标志
     pub runner_cancel: AtomicBool,
+    /// 前端握手是否完成（`renderer:app-ready`）：未完成时收到关闭请求直接放行，
+    /// 否则关闭确认走不完，窗口会关不掉
+    pub ui_ready: AtomicBool,
     /// pathname -> 文件监听线程的存活标志
     pub watchers: Mutex<HashMap<String, std::sync::Arc<AtomicBool>>>,
     /// 活跃的 WebSocket 连接（requestId -> 连接）
@@ -140,6 +143,7 @@ impl AppState {
             preferences: Mutex::new(preferences),
             cookies: std::sync::Arc::new(Mutex::new(cookies)),
             runner_cancel: AtomicBool::new(false),
+            ui_ready: AtomicBool::new(false),
             watchers: Mutex::new(HashMap::new()),
             ws_hub: std::sync::Arc::new(crate::hubs::WsHub::new()),
             grpc_hub: std::sync::Arc::new(crate::hubs::GrpcHub::new()),
@@ -188,6 +192,11 @@ impl AppState {
     }
 
     pub fn mount(&self, path: PathBuf) -> Result<Collection, String> {
+        self.mount_with(path, true)
+    }
+
+    /// `remember=false` 用于 Scratch 集合：它不该出现在最近打开列表里
+    pub fn mount_with(&self, path: PathBuf, remember: bool) -> Result<Collection, String> {
         let canonical = path
             .canonicalize()
             .map_err(|e| format!("路径无效：{e}"))?;
@@ -195,8 +204,8 @@ impl AppState {
         let canonical = strip_verbatim(canonical);
         let pathname = canonical.to_string_lossy().replace('\\', "/");
         // 已挂载则直接返回
-        if let Some(uid) = self.path_to_uid.lock().unwrap().get(&pathname) {
-            if let Some(collection) = self.collections.lock().unwrap().get(uid) {
+        if let Some(uid) = self.path_to_uid.lock().unwrap().get(&pathname).cloned() {
+            if let Some(collection) = self.collections.lock().unwrap().get(&uid) {
                 return Ok(collection.clone());
             }
         }
@@ -210,8 +219,37 @@ impl AppState {
             .lock()
             .unwrap()
             .insert(pathname.clone(), uid);
-        self.remember(&pathname, &collection.name);
+        if remember {
+            self.remember(&pathname, &collection.name);
+        }
         Ok(collection)
+    }
+
+    /// 把后端按路径生成的 uid 换成前端手里的 uid。
+    ///
+    /// Scratch 集合的 uid 由前端 `generateUidBasedOnHash` 算出，与后端 `stable_uid`
+    /// 不同；不换的话 `main:collection-tree-loaded` 推过去的 collectionUid 前端不认，
+    /// 新建的瞬时请求不会出现在树里（OPEN_REQUEST 任务会一直挂着）。
+    pub fn adopt_uid(&self, old_uid: &str, new_uid: &str) {
+        if old_uid == new_uid || new_uid.is_empty() {
+            return;
+        }
+        // 先取出再插入：`if let Some(..) = self.collections.lock()...` 的临时守卫会活到
+        // if 体结束，里面再取同一把锁就自死锁
+        let removed = self.collections.lock().unwrap().remove(old_uid);
+        if let Some(mut collection) = removed {
+            collection.uid = new_uid.to_string();
+            self.collections
+                .lock()
+                .unwrap()
+                .insert(new_uid.to_string(), collection);
+        }
+        let mut map = self.path_to_uid.lock().unwrap();
+        for uid in map.values_mut() {
+            if uid == old_uid {
+                *uid = new_uid.to_string();
+            }
+        }
     }
 
     /// 请求保存后同步内存索引（按前端传来的相对 pathname 找到所在集合）

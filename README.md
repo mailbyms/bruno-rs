@@ -403,6 +403,30 @@ cargo test -p bruno-core              # 57 个测试（38 单测 + 6 核心 + 7 
 - 触发器必须是 `<button>`：可点击元素会被 `data-tauri-drag-region="deep"` 自动跳过，
   换成 div 点击就会变成拖窗。
 
+### 关闭确认（未保存的改动）
+
+- 窗口的 `CloseRequested` 由 Rust 拦下（`api.prevent_close()`）并 emit
+  `main:start-quit-flow`；前端 `ConfirmAppClose` 据此弹「未保存的改动」，
+  用户选「保存 / 不保存」后调 `main:complete-quit-flow` 真正 `app.exit(0)`。
+- **不设「连点两次直接退出」的逃生口**：那会绕过确认丢草稿，而确认框盖住窗口时
+  前端本来也点不到自绘标题栏的关闭按钮。
+- 只有前端握手（`renderer:app-ready`）之前才直接放行关闭；否则启动中 JS 一挂窗口就关不掉。
+  该状态存在 `AppState::ui_ready`。
+- 标题栏「文件 → 退出」走的是 `renderer:window-close` → `window.close()`，与点 X、Alt+F4 同一条路径。
+
+### 响应另存为 / 瞬时请求另存
+
+- `renderer:save-response-to-file`：文件名按 `content-disposition` → URL 末段 →
+  `content-type` 扩展名 → `response.txt` 的顺序推导，写的是 `dataBuffer` 解码后的原始字节。
+  「直接给路径」（`targetPath`）用于回归脚本跳过系统保存对话框。
+  Runner 历史的响应体存在 SQLite 里（未实现），这类响应会明确报「响应体不可用」。
+- `renderer:save-transient-request`：目标文件还不存在，所以用 `bruno_core::request_yaml`
+  直接生成 YAML（不走 `save_request_file` 的读-合并-写）；同名自动加 `-1/-2` 后缀，
+  返回**相对** pathname（`load_request` 的索引键是相对路径）。
+- Scratch 集合只走 `renderer:add-collection-watcher`：这条通道现在会真正 `mount`
+  （`remember=false`，不进最近打开列表）并 `adopt_uid` 成前端算出的 uid，
+  否则后端不认这个集合，`renderer:new-request` 会报「路径不属于任何已打开集合」。
+
 ### 单实例
 
 - `tauri-plugin-single-instance` 必须**第一个**注册（在 dialog/opener 之前）。

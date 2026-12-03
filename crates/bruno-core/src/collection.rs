@@ -361,6 +361,22 @@ pub fn normalize_request(req: &HttpRequest) -> serde_json::Value {
     }
 }
 
+/// 请求文件文本 → 前端 item 形状（原版 `renderer:convert-to-json`）。
+/// 用在「文件模式下改了原文后保存」与「瞬时请求另存」两条路径上做校验；
+/// 只认 OpenCollection YAML，`.bru` 文本会解析失败并由前端报错。
+pub fn parse_request_content(content: &str) -> Result<serde_json::Value, String> {
+    let request: HttpRequest =
+        serde_yml::from_str(content).map_err(|e| format!("解析请求内容失败：{e}"))?;
+    Ok(serde_json::json!({
+        "name": request.info.name.clone().unwrap_or_else(|| "Untitled Request".into()),
+        "type": request.kind(),
+        "seq": request.info.seq.unwrap_or(1),
+        "tags": request.info.tags.clone(),
+        "request": normalize_request(&request),
+        "settings": settings_to_ui(&request.settings),
+    }))
+}
+
 fn headers_to_ui(headers: &[HttpHeader]) -> Vec<serde_json::Value> {
     headers
         .iter()

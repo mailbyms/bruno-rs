@@ -3,6 +3,7 @@
 
 pub mod cookie;
 pub mod env;
+pub mod files;
 pub mod fsops;
 pub mod git;
 pub mod grpc;
@@ -78,6 +79,9 @@ pub fn renderer_ready(app: tauri::AppHandle, state: State<'_, AppState>) -> Resu
 /// 前端所有 main:* 监听注册完毕后调用：此时回推启动事件不会丢。
 #[tauri::command]
 pub fn app_ready(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    // 握手完成：此后的关闭请求才走「确认保存草稿」流程。
+    // 放在最前面是因为 state 后面会被按值传给 get_global_environments。
+    state.ui_ready.store(true, std::sync::atomic::Ordering::SeqCst);
     // 命令行 / 文件关联传入的集合：先挂载并记入工作区，再回推工作区配置
     if let Some(path) = state.startup_path.lock().unwrap().clone() {
         if let Ok(collection) = state.mount(PathBuf::from(&path)) {
@@ -215,9 +219,16 @@ pub async fn open_collection(
 }
 
 /// 与 open_collection 等价的显式监听通道（前端 `renderer:add-collection-watcher`，
-/// 原版用来给临时 scratch 集合挂 watcher）
+/// 原版用来给临时 scratch 集合挂 watcher）。
+///
+/// scratch 集合只走这条通道，之前这里只起 watcher 不挂载 → 后端 `state.collections`
+/// 里没有它，`renderer:new-request` 直接报「不属于任何已打开集合」，瞬时请求建不出来。
 #[tauri::command]
-pub fn add_collection_watcher(app: tauri::AppHandle, payload: serde_json::Value) -> Result<bool, String> {
+pub fn add_collection_watcher(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    payload: serde_json::Value,
+) -> Result<bool, String> {
     let collection_path = payload
         .get("collectionPath")
         .and_then(|v| v.as_str())
@@ -225,6 +236,15 @@ pub fn add_collection_watcher(app: tauri::AppHandle, payload: serde_json::Value)
         .to_string();
     if collection_path.is_empty() {
         return Ok(false);
+    }
+    let given_uid = payload
+        .get("collectionUid")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    // Scratch 不该出现在最近打开列表里，所以 remember=false
+    if let Ok(collection) = state.mount_with(bruno_core::ops::to_path(&collection_path), false) {
+        state.adopt_uid(&collection.uid, &given_uid);
     }
     crate::watcher::start(app, &collection_path);
     Ok(true)

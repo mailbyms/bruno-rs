@@ -192,6 +192,23 @@ const COMMAND_MAP = {
     args: (a) => ({ folderData: a[0] })
   },
   'renderer:save-file': { cmd: 'save_file', args: (a) => ({ pathname: a[0], content: a[1] }) },
+  // 响应另存为文件 / 瞬时请求另存到集合 / 请求文本转 JSON（原版三条独立通道）
+  'renderer:save-response-to-file': {
+    cmd: 'save_response_to_file',
+    args: (a) => ({ response: a[0], url: a[1], pathname: a[2], targetPath: a[3] })
+  },
+  'renderer:save-transient-request': {
+    cmd: 'save_transient_request',
+    args: (a) => ({ ...(a[0] || {}) })
+  },
+  'renderer:convert-to-json': {
+    cmd: 'convert_to_json',
+    args: (a) => ({ item: a[0], content: a[1], format: a[2] })
+  },
+  // 关闭流程：窗口 CloseRequested 由 Rust 拦下并发 main:start-quit-flow，
+  // 前端确认（保存 / 不保存）后再调这两条真正退出
+  'main:complete-quit-flow': { cmd: 'complete_quit_flow', args: () => ({}) },
+  'main:force-quit': { cmd: 'force_quit', args: () => ({}) },
   'renderer:create-collection': {
     cmd: 'create_collection',
     args: (a) => ({
@@ -594,6 +611,8 @@ const BRIDGED_EVENTS = [
   // 自定义标题栏：无系统装饰后，最大化/全屏状态由 Rust 侧监听窗口事件回推
   'main:window-maximized', 'main:window-unmaximized',
   'main:enter-full-screen', 'main:leave-full-screen',
+  // 关闭确认：Rust 拦下窗口 CloseRequested 后通知前端弹「未保存的改动」
+  'main:start-quit-flow',
   // 集合 Runner 的进度事件流（started/queued/sent/received/results/ended）
   'main:run-folder-event',
   // WebSocket：payload 是 [requestId, collectionUid, eventData]

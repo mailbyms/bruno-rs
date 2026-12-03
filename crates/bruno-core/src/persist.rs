@@ -16,8 +16,15 @@ type Map = serde_yml::Mapping;
 /// 把前端 item 保存到磁盘上的请求 yml
 pub fn save_request_file(path: &Path, item: &J) -> Result<(), String> {
     let existing = std::fs::read_to_string(path).ok();
+    let content = request_yaml(existing.as_deref(), item)?;
+    write_atomic(path, &content)
+}
+
+/// 生成请求 yml 文本：`existing` 是磁盘上的原文件内容（新建时为 None）。
+/// 抽出来供「瞬时请求另存到集合」复用——那条路径的目标文件还不存在，
+/// 不能走 `save_request_file` 的读-合并-写流程。
+pub fn request_yaml(existing: Option<&str>, item: &J) -> Result<String, String> {
     let mut doc: Y = existing
-        .as_deref()
         .and_then(|raw| serde_yml::from_str(raw).ok())
         .unwrap_or_else(empty_map);
 
@@ -254,7 +261,7 @@ pub fn save_request_file(path: &Path, item: &J) -> Result<(), String> {
         _ => {}
     }
 
-    write_atomic(path, &serde_yml::to_string(&doc).map_err(|e| format!("序列化 YAML 失败：{e}"))?)
+    serde_yml::to_string(&doc).map_err(|e| format!("序列化 YAML 失败：{e}"))
 }
 
 /// 请求头 / metadata 数组 → YAML 序列（沿用原键位：enabled=false → disabled=true）

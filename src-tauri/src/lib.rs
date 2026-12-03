@@ -119,6 +119,10 @@ pub fn run() {
             commands::fsops::import_collection_zip,
             commands::fsops::save_folder_root,
             commands::fsops::save_file,
+            // 响应另存为 / 瞬时请求另存 / 文本转 JSON
+            commands::files::save_response_to_file,
+            commands::files::save_transient_request,
+            commands::files::convert_to_json,
             commands::fsops::export_collection_zip,
             commands::fsops::export_collection_yaml,
             commands::fsops::export_collection_postman,
@@ -176,6 +180,8 @@ pub fn run() {
             commands::prefs::window_is_maximized,
             commands::prefs::window_is_fullscreen,
             commands::prefs::window_close,
+            commands::prefs::complete_quit_flow,
+            commands::prefs::force_quit,
             commands::prefs::toggle_fullscreen,
             commands::prefs::toggle_devtools,
             commands::prefs::set_zoom_level,
@@ -236,6 +242,23 @@ pub fn run() {
                 let last_maximized = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let last_fullscreen = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                 window.on_window_event(move |event| {
+                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                        // 前端握手没完成（还在启动 / JS 挂了）→ 直接关，别把窗口锁死
+                        let ready = handle
+                            .try_state::<state::AppState>()
+                            .map(|s| s.ui_ready.load(std::sync::atomic::Ordering::SeqCst))
+                            .unwrap_or(false);
+                        if !ready {
+                            return;
+                        }
+                        // 拦下真正的关闭：让前端弹「未保存的改动」，处理完再调
+                        // main:complete-quit-flow 退出。
+                        // 不设「连点两次直接退出」的逃生口——那会绕过确认丢草稿，
+                        // 而窗口开着确认框时前端本来也点不到自定义标题栏的关闭按钮。
+                        api.prevent_close();
+                        let _ = handle.emit("main:start-quit-flow", ());
+                        return;
+                    }
                     if !matches!(event, tauri::WindowEvent::Resized(_)) {
                         return;
                     }

@@ -372,6 +372,22 @@ pub fn window_close(app: tauri::AppHandle) -> Result<(), String> {
     window_of(&app)?.close().map_err(|e| e.to_string())
 }
 
+/// 关闭流程收尾：前端把草稿处理完（保存 / 明确不保存）后调这里真正退出。
+/// 窗口的 CloseRequested 已被拦下并转成 `main:start-quit-flow` 事件，
+/// 所以按钮点 X 与 Alt+F4 都会走同一条「先确认再退出」的路径。
+#[tauri::command]
+pub fn complete_quit_flow(app: tauri::AppHandle) -> Result<(), String> {
+    app.exit(0);
+    Ok(())
+}
+
+/// 强制退出：不保存任何草稿（前端「Don't Save」分支与异常兜底）
+#[tauri::command]
+pub fn force_quit(app: tauri::AppHandle) -> Result<(), String> {
+    app.exit(1);
+    Ok(())
+}
+
 #[tauri::command]
 pub fn toggle_fullscreen(app: tauri::AppHandle) -> Result<(), String> {
     let window = window_of(&app)?;
