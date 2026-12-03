@@ -94,7 +94,13 @@ const cases = [
     '/scooper-core-rest/data/system/authManage/loginTo?accUsernameOrMobile=bdrmyy1'],
   // 集合路径同理：曾被翻成「…/bruno-inherit-test/集合」
   ['C:/opt/bruno-rs/北大人医综合管理平台-2', 'C:/opt/bruno-rs/北大人医综合管理平台-2'],
-  ['C:\\opt\\bruno-rs\\collection', 'C:\\opt\\bruno-rs\\collection']
+  ['C:\\opt\\bruno-rs\\collection', 'C:\\opt\\bruno-rs\\collection'],
+  // 响应头里的 HTTP 方法是枚举值：access-control-allow-methods 曾被翻成「…, 删除, …」
+  ['GET, POST, PUT, DELETE, PATCH, OPTIONS', 'GET, POST, PUT, DELETE, PATCH, OPTIONS'],
+  ['DELETE', 'DELETE'],
+  ['OPTIONS', 'OPTIONS'],
+  // 但大小写混排的按钮文案仍要翻
+  ['Delete', '删除']
 ];
 
 let failed = 0;

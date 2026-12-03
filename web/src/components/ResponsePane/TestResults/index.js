@@ -34,7 +34,8 @@ const ErrorMessage = ({ error }) => error && (
 const ResultItem = ({ result, type }) => (
   <div className="test-result-item" data-testid="test-result-item">
     <ResultIcon status={result.status} />
-    <span className={result.status === 'pass' ? 'test-success' : 'test-failure'}>
+    {/* 断言表达式与测试名是用户/脚本数据，不能逐词翻译 */}
+    <span className={result.status === 'pass' ? 'test-success' : 'test-failure'} data-no-translate>
       {type === 'assertion'
         ? `${result.lhsExpr}: ${result.rhsExpr}`
         : result.description}

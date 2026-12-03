@@ -235,7 +235,7 @@ const CollectionProperties = ({ onClose }) => {
                           <tbody>
                             {domainWithCookies.cookies.map((cookie) => (
                               <tr key={cookie.key}>
-                                <td className="py-2 px-4 truncate">
+                                <td className="py-2 px-4 truncate" data-no-translate>
                                   <span id={`cookie-key-${cookie.key}`}>{cookie.key}</span>
                                   <Tooltip
                                     anchorId={`cookie-key-${cookie.key}`}
@@ -243,7 +243,7 @@ const CollectionProperties = ({ onClose }) => {
                                     html={cookie.key}
                                   />
                                 </td>
-                                <td className="py-2 px-4 truncate">
+                                <td className="py-2 px-4 truncate" data-no-translate>
                                   <span id={`cookie-value-${cookie.key}`}>{cookie.value}</span>
                                   <Tooltip
                                     anchorId={`cookie-value-${cookie.key}`}
@@ -251,7 +251,7 @@ const CollectionProperties = ({ onClose }) => {
                                     html={cookie.value}
                                   />
                                 </td>
-                                <td className="py-2 px-4 truncate">{cookie.path || '/'}</td>
+                                <td className="py-2 px-4 truncate" data-no-translate>{cookie.path || '/'}</td>
                                 <td className="py-2 px-4 truncate">
                                   <span id={`cookie-expires-${cookie.key}`}>
                                     {cookie.expires && moment(cookie.expires).isValid()

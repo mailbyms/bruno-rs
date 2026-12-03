@@ -673,6 +673,11 @@ const HOST_RE = /^(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}(?:
 const IP_RE = /^\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?$/;
 const URL_PATH_RE = /^\/\S*$/;
 
+// HTTP 方法是枚举值，不是界面文案：响应头 access-control-allow-methods 的值
+// 「GET, POST, PUT, DELETE, PATCH, OPTIONS」曾被逐词翻成「…, 删除, …」。
+const HTTP_METHOD_RE = /^(?:GET|POST|PUT|DELETE|PATCH|OPTIONS|HEAD|TRACE|CONNECT)$/;
+const METHOD_LIST_RE = /^[A-Z]+(?:\s*,\s*[A-Z]+)+$/;
+
 export function translateString(text) {
   if (typeof text !== 'string') return text;
   const trimmed = text.trim();
@@ -683,6 +688,8 @@ export function translateString(text) {
   // 域名 / IP / URL 路径是用户数据：网络面板的域名列 `token.sensenova.cn`
   // 曾被逐词翻成「令牌.sensenova.cn」，路径里的 /session 同理。
   if (HOST_RE.test(trimmed) || IP_RE.test(trimmed) || URL_PATH_RE.test(trimmed)) return text;
+  // HTTP 方法名 / 方法列表：枚举值不翻（DELETE 会被词表翻成「删除」）
+  if (HTTP_METHOD_RE.test(trimmed) || METHOD_LIST_RE.test(trimmed)) return text;
   // 集合路径（`C:/opt/bruno-rs/collection`）会被翻成「…/集合」，用户会以为路径变了。
   // 不含空格且出现路径分隔符的整串一律当数据。
   if (!/\s/.test(trimmed) && /[\\/]/.test(trimmed)) return text;

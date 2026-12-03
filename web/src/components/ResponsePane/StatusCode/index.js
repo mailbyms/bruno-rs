@@ -16,7 +16,8 @@ const StatusCode = ({ status, statusText, isStreaming }) => {
   };
 
   return (
-    <StyledWrapper className={`response-status-code ${getTabClassname(status)}`} data-testid="response-status-code">
+    // 状态行（400 Bad Request / STREAMING）是协议原文，逐词翻译会变成「Bad 请求」
+    <StyledWrapper className={`response-status-code ${getTabClassname(status)}`} data-testid="response-status-code" data-no-translate>
       {status} {statusText || statusCodePhraseMap[status]} {isStreaming ? ' - STREAMING' : null}
     </StyledWrapper>
   );

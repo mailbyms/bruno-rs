@@ -19,7 +19,8 @@ const ResponseHeaders = ({ headers, item }) => {
               <td>Value</td>
             </tr>
           </thead>
-          <tbody>
+          {/* 响应头名与值都是服务端数据，逐词翻译会把 DELETE 变成「删除」 */}
+          <tbody data-no-translate>
             {headersArray && headersArray.length
               ? headersArray.map((header, index) => {
                   return (
