@@ -373,6 +373,21 @@ cargo test -p bruno-core              # 57 个测试（38 单测 + 6 核心 + 7 
   写进 `http:` 或只改 `info.type`，重新打开会退化成 HTTP 请求（前端按 `info.type` 选面板）。
 - **集合 Runner 只跑 `http-request` / `graphql-request`**：WS / gRPC 是长连接，批量跑会挂住。
 
+### 无边框窗口（Windows 自绘标题栏）
+
+- `tauri.conf.json` 里 `decorations: false`，macOS 在 `lib.rs` 的 setup 中
+  `set_decorations(true)` 把系统红绿灯还回去。
+- 拖动只能靠 `data-tauri-drag-region`，**CSS 的 `-webkit-app-region: drag` 在 WebView2 不生效**。
+  且值必须是 `deep`：裸 attr 只在「事件目标正好是该元素」时触发，点在子元素上不拖动。
+  `deep` 模式下 Tauri 仍会跳过 button/link/input 等可点击元素，所以工具栏按钮正常。
+- 可点击但不是 `<button>` 的触发器（如标题栏的工作区下拉 `.workspace-name-container`）
+  必须标 `data-tauri-drag-region="false"`，否则点击会变成拖窗。
+- 去掉系统标题栏后**四边缩放不用自己实现**：tao 在 `WM_NCHITTEST` 里已经按
+  `SM_CXFRAME/CYFRAME` 给了 HTLEFT/HTRIGHT/HTTOP/HTBOTTOM，不要再叠一层透明热区。
+- 最大化/还原图标要由后端驱动：`lib.rs` 监听 `WindowEvent::Resized`，比对
+  `is_maximized` / `is_fullscreen` 变化后 emit `main:window-maximized|window-unmaximized`、
+  `main:enter-full-screen|leave-full-screen`，这四个事件已在 shim 的 `BRIDGED_EVENTS` 里。
+
 ### 已知范围（尚未覆盖）
 
 - **脚本**：提供 Postman `pm.*` 兼容子集与旧版 `postman.*`，但不做真正的 Postman SDK 全量复刻：
