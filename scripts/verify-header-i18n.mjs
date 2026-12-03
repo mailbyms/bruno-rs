@@ -183,7 +183,34 @@ const waitStable = async (selector, tries = 30) => {
 
 const readSections = () =>
   evaluate(
-    `JSON.stringify([...document.querySelectorAll('[data-testid$="-headers-section-toggle"]')].map((e) => e.innerText.replace(/\\s+/g, ' ').trim()))`
+    `(async () => {
+      const found = new Map();
+      const collect = () => {
+        for (const e of document.querySelectorAll('[data-testid$="-headers-section-toggle"]')) {
+          found.set(e.dataset.testid, e.innerText.replace(/\\s+/g, ' ').trim());
+        }
+      };
+      collect();
+      const table = document.querySelector('[data-testid="request-headers-table"]');
+      const scrollers = [];
+      for (let node = table; node; node = node.parentElement) {
+        if (node.scrollHeight > node.clientHeight + 4) scrollers.push(node);
+      }
+      for (const el of scrollers) {
+        const max = el.scrollHeight - el.clientHeight;
+        const step = Math.max(120, Math.floor(el.clientHeight / 2));
+        for (let y = 0; y <= max; y += step) {
+          el.scrollTop = y;
+          await new Promise((r) => setTimeout(r, 60));
+          collect();
+        }
+        el.scrollTop = max;
+        await new Promise((r) => setTimeout(r, 80));
+        collect();
+        el.scrollTop = 0;
+      }
+      return JSON.stringify([...found.values()]);
+    })()`
   ).then((raw) => JSON.parse(raw || '[]'));
 
 let sectionTexts = [];
@@ -195,7 +222,8 @@ for (let attempt = 0; attempt < 3 && !sectionTexts.length; attempt++) {
   for (let i = 0; i < 12; i++) {
     await sleep(250);
     sectionTexts = await readSections();
-    if (sectionTexts.length) break;
+    // 两个分组是先后渲染出来的：只看到一个就继续等，别把「请求头 (0)」误判成缺失
+    if (sectionTexts.length >= 2) break;
   }
 }
 const inherited = sectionTexts.find((t) => /继承/.test(t)) || sectionTexts[0] || '';

@@ -447,29 +447,34 @@ cargo test -p bruno-core              # 89 个测试（64 单测 + 6 核心 + 13
 
 ### 已知范围（尚未覆盖）
 
-- **脚本**：提供 Postman `pm.*` 兼容子集与旧版 `postman.*`，但不做真正的 Postman SDK 全量复刻：
-  无 `require` / `Buffer` / 异步 `await`；`pm.sendRequest`、`bru.runRequest`、`bru.sendRequest` 未实现。
-  脚本错误会作为一条失败 test 显示，不中断请求。
+- **脚本**：HTTP 的 pre-request / tests / after-response，WS 的 before-connect /
+  before-message-send / after-message-receive，以及 gRPC 的四个生命周期钩子均已接入同一套
+  QuickJS 引擎，提供 Postman `pm.*` 兼容子集与旧版 `postman.*`；但不做真正的 Postman SDK
+  全量复刻：无 `require` / `Buffer` / 异步 `await`；`pm.sendRequest`、`bru.runRequest`、
+  `bru.sendRequest` 未实现。每段脚本是独立 Context，跨钩子传值请用 `bru.setVar` / `bru.getVar`。
+  脚本错误通过 `main:ws:script-error` / `grpc:script-error` 推送，不中断连接。
 - **认证**：OAuth1 的 RSA-SHA1/256/512 签名未实现（需私钥解析，会给出明确报错，HMAC 系列可用）；
   NTLM 只做 NTLMv2 用户名/密码，不支持 NTLMv1 / 会话密钥 / 证书；NTLM 依赖 reqwest 复用同一条连接，
   个别只在单连接内保持挑战的服务端可能需要重试；WS / gRPC 只支持 basic/bearer/apikey/wsse/oauth2
   （OAuth1 / EdgeGrid 签名要 URL 与 body，未接；OAuth2 在 WS / gRPC 下只走
   client_credentials / password，授权码与 implicit 需先用 HTTP 请求取 Token）；AWSv4 的 multipart 请求体使用 `UNSIGNED-PAYLOAD`。
-- **请求体**：GraphQL body 未处理；file 请求体只发送选中的第一条。
-- **导入**：只支持 Postman 集合（`.json`）与 Bruno / OpenCollection 集合 zip；Postman 环境文件
-  （`.postman_environment.json`）、Insomnia / OpenAPI / WSDL 导入未接；`preserveScripts` 选项被忽略
-  （脚本始终原样保留）。
+- **请求体**：GraphQL body 会插值后作为 JSON 发送；file 请求体多选时按 multipart 发送，
+  单选仍保留原始字节。二进制编辑器 / 超大文件流式上传未做。
+- **导入**：支持 Postman 集合（`.json`）、Postman 环境文件（`.postman_environment.json`）
+  与 Bruno / OpenCollection 集合 zip；Insomnia / OpenAPI / WSDL 导入未接；
+  `preserveScripts` 选项被忽略（脚本始终原样保留）。
 - **Cookie**：`SameSite` 只存不发；不带 `Path` 的 cookie 默认按 `/` 处理；不做 public-suffix 校验。
 - **文件监听**：轮询（0.7s）而非 inotify，超大集合（上万文件）会偏耗 CPU；工作区目录（`workspace.yml`）未监听。
-- **WebSocket / gRPC**：连接、收发、断开、方法枚举、示例消息都已接上，但只有 HTTP 才跑脚本与断言
-  （`grpc:script-*` / `grpc:test-results` 未编排）；两者都不走代理，TLS 只信任 webpki 内置根证书
-  （自签 / 自定义 CA / 跳过校验都不支持，`wss` 与 `https` 内网自签服务会握手失败）。
-  WS 消息类型沿用前端的 `text` / `json` / `xml`，没有二进制编辑器：收到的二进制帧按 UTF-8 宽松解码显示，
-  另给 `messageHexdump`（与原版 Electron 行为一致）。
+- **WebSocket / gRPC**：连接、收发、断开、方法枚举、示例消息、脚本与断言都已接上；
+  两者与 HTTP 共用全局/集合级代理（含 bypass）及自定义 CA / 跳过校验设置，客户端证书目前只用于 HTTP。
+  WS 的断言推 `main:ws:test-results`，gRPC 的断言推 `grpc:test-results`，都带 `scriptType` /
+  `messageIndex`。WS 消息类型沿用前端的 `text` / `json` / `xml`，没有二进制编辑器：收到的二进制帧
+  按 UTF-8 宽松解码显示，另给 `messageHexdump`（与原版 Electron 行为一致）。
 - 长尾子系统：Mock Server、终端；API Spec / WSDL / GraphQL schema 拉取；
   瞬态请求（transient request）、跨格式移动、`file-index` 数据层。这些前端有入口但后端通道未接。
 - **明确不做**：OpenAPI 同步（`renderer:openapi-sync-*`）与 AI 相关（`renderer:ai-*`、AI 聊天面板）。
-- **工作区**：创建 / 打开 / 改名 / 关闭 / 文档 / 环境导入可用，但「导出工作区 zip」只导配置不导集合内容；
+- **工作区**：创建 / 打开 / 改名 / 关闭 / 文档 / 环境导入可用；「导出工作区 zip」会带上工作区内集合内容，
+  登记在工作区目录之外的集合挂到 `collections/<name>`；环境可单独导出为 JSON。
   集合跨工作区共享时，移除只影响当前工作区（这正是预期，但 UI 上没有提示）
 - **Git**：只有「克隆仓库」与侧栏的 connect / update / disconnect；不做 diff / commit / push / pull。
 - **快照**：标签页 / 选中环境 / 侧栏宽度可恢复；窗口位置与 DevTools 内页签位置未持久化

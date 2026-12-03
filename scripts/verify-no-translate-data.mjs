@@ -191,18 +191,44 @@ for (let i = 0; i < 60; i++) {
   if (/400/.test(status)) break;
   await sleep(300);
 }
-const headerTabPos = await evaluate(`(() => {
-  const content = document.querySelector('[data-testid="response-tab-content"]');
-  const pane = content?.closest('.response-pane-content')?.parentElement;
-  const el = pane?.querySelector('[data-testid="responsive-tab-headers"]');
-  if (!el) return null;
-  const r = el.getBoundingClientRect();
-  return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
-})()`);
-if (!headerTabPos) throw new Error('找不到响应面板的「响应头」标签');
-await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: headerTabPos.x, y: headerTabPos.y, button: 'none', clickCount: 0 });
-await call('Input.dispatchMouseEvent', { type: 'mousePressed', x: headerTabPos.x, y: headerTabPos.y, button: 'left', buttons: 1, clickCount: 1 });
-await call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: headerTabPos.x, y: headerTabPos.y, button: 'left', buttons: 0, clickCount: 1 });
+// ResponsiveTabs 要量过宽度才渲染标签，状态行出现后仍可能再晚一拍。
+let headerTabPos = null;
+for (let i = 0; i < 40 && !headerTabPos; i++) {
+  headerTabPos = await evaluate(`(() => {
+    const content = document.querySelector('[data-testid="response-tab-content"]');
+    const pane = content?.closest('.response-pane-content')?.parentElement;
+    const el = pane?.querySelector('[data-testid="responsive-tab-headers"]');
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    if (!r.width) return null;
+    return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+  })()`);
+  if (!headerTabPos) await sleep(250);
+}
+if (!headerTabPos) {
+  // 窄窗口下响应面板会把 Headers 收进「更多」菜单；菜单项 id 仍是 headers
+  const opened = await evaluate(`(() => {
+    const content = document.querySelector('[data-testid="response-tab-content"]');
+    const pane = content?.closest('.response-pane-content')?.parentElement;
+    const el = pane?.querySelector('[data-testid="responsive-tabs-more"]');
+    if (!el) return false;
+    el.click();
+    return true;
+  })()`);
+  if (!opened) throw new Error('找不到响应面板的「响应头」标签');
+  await sleep(300);
+  const picked = await evaluate(`(() => {
+    const el = document.querySelector('[data-testid="menu-dropdown-headers"]');
+    if (!el) return false;
+    el.click();
+    return true;
+  })()`);
+  if (!picked) throw new Error('响应面板「更多」菜单里找不到 Headers');
+} else {
+  await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: headerTabPos.x, y: headerTabPos.y, button: 'none', clickCount: 0 });
+  await call('Input.dispatchMouseEvent', { type: 'mousePressed', x: headerTabPos.x, y: headerTabPos.y, button: 'left', buttons: 1, clickCount: 1 });
+  await call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: headerTabPos.x, y: headerTabPos.y, button: 'left', buttons: 0, clickCount: 1 });
+}
 await sleep(500);
 
 if (process.env.VERBOSE) {
