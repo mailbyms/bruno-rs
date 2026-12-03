@@ -3,6 +3,7 @@ import classNames from 'classnames';
 import styled from 'styled-components';
 import MenuDropdown from 'ui/MenuDropdown';
 import Modal from 'components/Modal';
+import Portal from 'components/Portal';
 import StyledWrapper from './StyledWrapper';
 
 const APP_VERSION = '0.2.0';
@@ -160,28 +161,32 @@ const AppMenu = () => {
       </StyledWrapper>
 
       {aboutOpen && (
-        <Modal
-          title="关于 Bruno RS"
-          handleCancel={() => setAboutOpen(false)}
-          hideFooter
-          dataTestId="about-modal"
-        >
-          <AboutBody>
-            <div>版本：{APP_VERSION}</div>
-            <div>
-              Git 仓库：
-              <a
-                href={REPOSITORY_URL}
-                onClick={(e) => {
-                  e.preventDefault();
-                  window.ipcRenderer?.openExternal(REPOSITORY_URL);
-                }}
-              >
-                {REPOSITORY_URL}
-              </a>
-            </div>
-          </AboutBody>
-        </Modal>
+        // 弹窗挂到 body：菜单栏所在的标题栏容器是拖动区且只有 36px 高，
+        // 弹窗留在里面时点 X / 遮罩都关不掉（实测），挂到 body 后正常
+        <Portal>
+          <Modal
+            title="关于 Bruno RS"
+            handleCancel={() => setAboutOpen(false)}
+            hideFooter
+            dataTestId="about-modal"
+          >
+            <AboutBody>
+              <div>版本：{APP_VERSION}</div>
+              <div>
+                Git 仓库：
+                <a
+                  href={REPOSITORY_URL}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    window.ipcRenderer?.openExternal(REPOSITORY_URL);
+                  }}
+                >
+                  {REPOSITORY_URL}
+                </a>
+              </div>
+            </AboutBody>
+          </Modal>
+        </Portal>
       )}
     </>
   );
