@@ -237,14 +237,16 @@ node scripts/verify-ws-grpc.mjs       # 里程碑 5：WS 连接/收发/断开 + 
 node scripts/verify-import.mjs        # Postman 导入（IPC 链路：转换 → 落盘 → 发请求）
 node scripts/verify-quit-files.mjs    # 关闭确认 / 响应另存为 / 瞬时请求另存
 node scripts/verify-oauth2.mjs        # OAuth2 授权码（回环回调 + PKCE）/ implicit / 取消 / 清缓存 / 发送复用
+node scripts/verify-import-export.mjs # Postman 环境导入 / 环境导出 / 工作区 zip（自启应用，CDP 9245）
+node scripts/verify-dotenv.mjs        # 集合/工作区 .env 编辑通道与 process.env（自启应用，CDP 9246）
 node scripts/verify-import-ui.mjs     # Postman 导入（真实 UI：菜单 → 选文件 → Import → 发请求）
 node scripts/probe-startup.mjs        # 启动期控制台错误（应为空）
 node scripts/verify-i18n.mjs          # 界面中文化回归（无需启动应用，92 项）
-cargo test -p bruno-core              # 89 个测试（64 单测 + 6 核心 + 13 集成 + 6 WS/gRPC）
+cargo test -p bruno-core              # 126 个测试（81 单测 + 6 核心 + 4 dotenv + 21 集成 + 14 protocols）
                                      # 含 NTLMv2 / OAuth1 / EdgeGrid / OAuth2 签名与握手向量
 ```
 
-`verify-ws-grpc.mjs`（27 项断言）前置：`node scripts/ws-echo-server.mjs` +
+`verify-ws-grpc.mjs`（36 项断言）前置：`node scripts/ws-echo-server.mjs` +
 应用以 `--remote-debugging-port=9244` 启动（不传集合也可，脚本自己 `open-collection`
 `fixtures/protocols`）。gRPC 侧不需要真实服务：用 proto 校验方法枚举与示例消息，
 用不可达端口（`127.0.0.1:18083`）校验 `grpc:error` 的 code 14 与 `grpc:server-end-stream`。
