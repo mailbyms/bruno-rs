@@ -344,6 +344,47 @@ const COMMAND_MAP = {
     cmd: 'copy_workspace_environment',
     args: (a) => ({ workspacePath: a[0] ?? null, environmentUid: a[1], newName: a[2] })
   },
+  // `.env` 文件：集合侧传位置参数，工作区侧传单个对象（与上游 Bruno 一致）
+  'renderer:save-dotenv-variables': {
+    cmd: 'save_dotenv_variables',
+    args: (a) => ({ collectionPathname: a[0], variables: a[1] || [], filename: a[2] || '.env' })
+  },
+  'renderer:save-dotenv-raw': {
+    cmd: 'save_dotenv_raw',
+    args: (a) => ({ collectionPathname: a[0], content: a[1] || '', filename: a[2] || '.env' })
+  },
+  'renderer:create-dotenv-file': {
+    cmd: 'create_dotenv_file',
+    args: (a) => ({ collectionPathname: a[0], filename: a[1] || '.env' })
+  },
+  'renderer:delete-dotenv-file': {
+    cmd: 'delete_dotenv_file',
+    args: (a) => ({ collectionPathname: a[0], filename: a[1] || '.env' })
+  },
+  'renderer:save-workspace-dotenv-variables': {
+    cmd: 'save_workspace_dotenv_variables',
+    args: (a) => ({
+      workspacePath: a[0]?.workspacePath ?? null,
+      variables: a[0]?.variables || [],
+      filename: a[0]?.filename || '.env'
+    })
+  },
+  'renderer:save-workspace-dotenv-raw': {
+    cmd: 'save_workspace_dotenv_raw',
+    args: (a) => ({
+      workspacePath: a[0]?.workspacePath ?? null,
+      content: a[0]?.content || '',
+      filename: a[0]?.filename || '.env'
+    })
+  },
+  'renderer:create-workspace-dotenv-file': {
+    cmd: 'create_workspace_dotenv_file',
+    args: (a) => ({ workspacePath: a[0]?.workspacePath ?? null, filename: a[0]?.filename || '.env' })
+  },
+  'renderer:delete-workspace-dotenv-file': {
+    cmd: 'delete_workspace_dotenv_file',
+    args: (a) => ({ workspacePath: a[0]?.workspacePath ?? null, filename: a[0]?.filename || '.env' })
+  },
   'renderer:get-global-environments': { cmd: 'get_global_environments', args: () => ({}) },
   'renderer:create-global-environment': {
     cmd: 'create_global_environment',
@@ -620,6 +661,8 @@ const BRIDGED_EVENTS = [
   'main:collection-loading-state-updated-v2', 'main:bruno-config-update-v2',
   'main:display-error', 'main:app-loaded', 'main:cookies-update',
   'main:startup-open-collection',
+  // `.env` 文件与 process.env 变量：load/编辑后由 Rust 回推
+  'main:dotenv-file-update', 'main:process-env-update', 'main:workspace-dotenv-update',
   // 自定义标题栏：无系统装饰后，最大化/全屏状态由 Rust 侧监听窗口事件回推
   'main:window-maximized', 'main:window-unmaximized',
   'main:enter-full-screen', 'main:leave-full-screen',

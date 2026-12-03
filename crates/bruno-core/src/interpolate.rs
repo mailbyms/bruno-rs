@@ -60,6 +60,11 @@ fn find_close(chars: &[char], start: usize) -> Option<usize> {
 
 fn resolve_key(key: &str, vars: &Vars) -> Option<String> {
     if let Some(rest) = key.strip_prefix("process.env.") {
+        // `.env` 文件的值由 net::build_vars / runner::collect_vars 以
+        // `process.env.<name>` 键注入；文件里有就用文件值，否则回落到真实进程环境变量。
+        if let Some(value) = vars.get(key) {
+            return Some(value.clone());
+        }
         return std::env::var(rest).ok();
     }
     vars.get(key).cloned()

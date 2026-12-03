@@ -498,6 +498,8 @@ fn collect_vars(input: &SendRequestInput) -> Vars {
     if let Some(global) = input.collection.get("globalEnvironmentVariables") {
         layers.push(json_vars(Some(global)));
     }
+    // `.env` 文件只喂给 `{{process.env.X}}`，用带前缀的键与普通变量隔离。
+    layers.push(crate::dotenv::process_env_layer(&input.collection));
     if let Some(root) = input.collection.get("root") {
         // 前端集合对象有两种形状：`root.vars.req`（内存集合）与
         // `root.request.vars.req`（main:collection-tree-loaded 的 payload）

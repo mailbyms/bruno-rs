@@ -176,6 +176,8 @@ fn collection_tree_payload(collection: &Collection, pathname: &str) -> serde_jso
             "items": collection.tree.clone(),
             // 环境必须带 uid/pathname：前端按 uid 定位环境，缺了会变成只读
             "environments": bruno_core::envs::list(pathname),
+            // `.env*` 随树一起下发，避免 dotenv-file-update 事件早于集合创建被丢掉
+            "dotEnvFiles": bruno_core::dotenv::list(std::path::Path::new(pathname)),
         }
     })
 }

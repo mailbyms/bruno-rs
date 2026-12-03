@@ -50,6 +50,11 @@ Cookie / 文件监听 / 快照）、第三批只做 Git（Mock Server 与 OpenAP
 - **环境**（`commands/env.rs` + `envs.rs`）：集合环境（`<collection>/environments/*.yml`）、
   工作区环境、全局环境（数据目录 `global-environments.json`）的增删改查 / 改名 / 改色 / 继承 / 选中；
   全局环境按「按 uid 合并」写入，所以「保存变量」不会把 name/color 冲掉
+- **`.env` 文件**（`dotenv.rs` + `commands/env.rs`）：集合根目录与工作区目录的 `.env*`
+  可创建 / 删除 / 按变量表保存 / 按原始文本保存。文件名只允许 `.env` 后接字母、数字、`.` `_` `-`，
+  杜绝路径穿越；`.env` 的同名变量覆盖 `.env.local` 等文件，并以 `{{process.env.X}}`
+  参与 HTTP / WS / gRPC 插值（未定义时回落到真实进程环境变量）。改动后回推
+  `main:dotenv-file-update` / `main:process-env-update`，环境变量面板与请求插值立即同步。
 - **偏好设置**：`preferences.json` 深合并持久化，`request.timeout` / `sslVerification` / `proxy`
   直接作用于真实请求（`state::request_defaults()` → `RequestOptions`）
 - **集合 Runner**（`runner_batch.rs` + `commands/run.rs`）：按 `main:run-folder-event` 流式推送

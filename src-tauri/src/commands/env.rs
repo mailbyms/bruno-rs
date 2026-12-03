@@ -354,3 +354,256 @@ pub fn update_global_environment_color(
     let _ = app.emit("main:load-global-environments", get_global_environments(state));
     Ok(env)
 }
+
+// ============================================================================
+// `.env` 文件（集合级 / 工作区级）
+// ============================================================================
+
+fn dotenv_collection_uid(state: &AppState, pathname: &str) -> String {
+    let key = pathname.replace('\\', "/");
+    state
+        .path_to_uid
+        .lock()
+        .unwrap()
+        .get(&key)
+        .cloned()
+        .unwrap_or_else(|| ops::stable_uid(&key))
+}
+
+fn dotenv_workspace_uid(state: &AppState, pathname: &str) -> String {
+    state
+        .workspace_uid_by_path(pathname)
+        .unwrap_or_else(|| crate::state::DEFAULT_WORKSPACE_UID.to_string())
+}
+
+/// 每次增删 / 保存后回推文件列表，让 UI 的变量表、raw 视图与 process.env 同时更新。
+fn emit_dotenv_update(
+    app: &tauri::AppHandle,
+    dir: &std::path::Path,
+    scope: &str,
+    uid: &str,
+) {
+    let files = bruno_core::dotenv::list(dir);
+    let process_env = bruno_core::dotenv::process_env(&files);
+    for file in files {
+        let mut payload = file;
+        if let Some(map) = payload.as_object_mut() {
+            map.insert("type".into(), json!(scope));
+            map.insert(
+                if scope == "workspace" {
+                    "workspaceUid".into()
+                } else {
+                    "collectionUid".into()
+                },
+                json!(uid),
+            );
+            map.insert("processEnvVariables".into(), process_env.clone());
+        }
+        let _ = app.emit("main:dotenv-file-update", payload);
+    }
+    // 删掉最后一个 .env 时也要把 process.env 清空：dotenv-file-update 没有文件可发。
+    if scope == "workspace" {
+        let _ = app.emit(
+            "main:workspace-dotenv-update",
+            json!({ "workspaceUid": uid, "processEnvVariables": process_env }),
+        );
+    } else {
+        let _ = app.emit(
+            "main:process-env-update",
+            json!({ "collectionUid": uid, "processEnvVariables": process_env }),
+        );
+    }
+}
+
+/// 删除要单独推一条 `exists: false`，否则前端 `setDotEnvVariables` 不知道要从列表里移除。
+fn emit_dotenv_deleted(
+    app: &tauri::AppHandle,
+    dir: &std::path::Path,
+    scope: &str,
+    uid: &str,
+    filename: &str,
+) {
+    let process_env = bruno_core::dotenv::process_env(&bruno_core::dotenv::list(dir));
+    let mut payload = json!({
+        "type": scope,
+        "filename": filename,
+        "variables": [],
+        "exists": false,
+        "processEnvVariables": process_env
+    });
+    if let Some(map) = payload.as_object_mut() {
+        map.insert(
+            if scope == "workspace" {
+                "workspaceUid".into()
+            } else {
+                "collectionUid".into()
+            },
+            json!(uid),
+        );
+    }
+    let _ = app.emit("main:dotenv-file-update", payload);
+}
+
+#[tauri::command]
+pub fn save_dotenv_variables(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    collection_pathname: String,
+    variables: J,
+    filename: String,
+) -> Result<(), String> {
+    let raw = bruno_core::dotenv::serialize(variables.as_array().map(Vec::as_slice).unwrap_or(&[]));
+    bruno_core::dotenv::write(std::path::Path::new(&collection_pathname), &filename, &raw)?;
+    let uid = dotenv_collection_uid(&state, &collection_pathname);
+    emit_dotenv_update(
+        &app,
+        std::path::Path::new(&collection_pathname),
+        "collection",
+        &uid,
+    );
+    Ok(())
+}
+
+#[tauri::command]
+pub fn save_dotenv_raw(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    collection_pathname: String,
+    content: String,
+    filename: String,
+) -> Result<(), String> {
+    bruno_core::dotenv::write(std::path::Path::new(&collection_pathname), &filename, &content)?;
+    let uid = dotenv_collection_uid(&state, &collection_pathname);
+    emit_dotenv_update(
+        &app,
+        std::path::Path::new(&collection_pathname),
+        "collection",
+        &uid,
+    );
+    Ok(())
+}
+
+#[tauri::command]
+pub fn create_dotenv_file(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    collection_pathname: String,
+    filename: String,
+) -> Result<(), String> {
+    bruno_core::dotenv::create(std::path::Path::new(&collection_pathname), &filename)?;
+    let uid = dotenv_collection_uid(&state, &collection_pathname);
+    emit_dotenv_update(
+        &app,
+        std::path::Path::new(&collection_pathname),
+        "collection",
+        &uid,
+    );
+    Ok(())
+}
+
+#[tauri::command]
+pub fn delete_dotenv_file(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    collection_pathname: String,
+    filename: String,
+) -> Result<(), String> {
+    bruno_core::dotenv::delete(std::path::Path::new(&collection_pathname), &filename)?;
+    let uid = dotenv_collection_uid(&state, &collection_pathname);
+    emit_dotenv_deleted(
+        &app,
+        std::path::Path::new(&collection_pathname),
+        "collection",
+        &uid,
+        &filename,
+    );
+    emit_dotenv_update(
+        &app,
+        std::path::Path::new(&collection_pathname),
+        "collection",
+        &uid,
+    );
+    Ok(())
+}
+
+#[tauri::command]
+pub fn save_workspace_dotenv_variables(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    workspace_path: String,
+    variables: J,
+    filename: String,
+) -> Result<(), String> {
+    let raw = bruno_core::dotenv::serialize(variables.as_array().map(Vec::as_slice).unwrap_or(&[]));
+    bruno_core::dotenv::write(std::path::Path::new(&workspace_path), &filename, &raw)?;
+    let uid = dotenv_workspace_uid(&state, &workspace_path);
+    emit_dotenv_update(
+        &app,
+        std::path::Path::new(&workspace_path),
+        "workspace",
+        &uid,
+    );
+    Ok(())
+}
+
+#[tauri::command]
+pub fn save_workspace_dotenv_raw(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    workspace_path: String,
+    content: String,
+    filename: String,
+) -> Result<(), String> {
+    bruno_core::dotenv::write(std::path::Path::new(&workspace_path), &filename, &content)?;
+    let uid = dotenv_workspace_uid(&state, &workspace_path);
+    emit_dotenv_update(
+        &app,
+        std::path::Path::new(&workspace_path),
+        "workspace",
+        &uid,
+    );
+    Ok(())
+}
+
+#[tauri::command]
+pub fn create_workspace_dotenv_file(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    workspace_path: String,
+    filename: String,
+) -> Result<(), String> {
+    bruno_core::dotenv::create(std::path::Path::new(&workspace_path), &filename)?;
+    let uid = dotenv_workspace_uid(&state, &workspace_path);
+    emit_dotenv_update(
+        &app,
+        std::path::Path::new(&workspace_path),
+        "workspace",
+        &uid,
+    );
+    Ok(())
+}
+
+#[tauri::command]
+pub fn delete_workspace_dotenv_file(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    workspace_path: String,
+    filename: String,
+) -> Result<(), String> {
+    bruno_core::dotenv::delete(std::path::Path::new(&workspace_path), &filename)?;
+    let uid = dotenv_workspace_uid(&state, &workspace_path);
+    emit_dotenv_deleted(
+        &app,
+        std::path::Path::new(&workspace_path),
+        "workspace",
+        &uid,
+        &filename,
+    );
+    emit_dotenv_update(
+        &app,
+        std::path::Path::new(&workspace_path),
+        "workspace",
+        &uid,
+    );
+    Ok(())
+}

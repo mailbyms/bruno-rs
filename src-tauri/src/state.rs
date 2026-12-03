@@ -392,35 +392,51 @@ impl AppState {
 
     /// 某个工作区的配置（前端 buildSidebarEntries 依赖 collections[].path）
     pub fn workspace_config_for(&self, uid: &str) -> serde_json::Value {
-        let settings = self.settings.lock().unwrap();
-        let default_path = self.layout.root.to_string_lossy().replace('\\', "/");
-        if uid == DEFAULT_WORKSPACE_UID {
-            return serde_json::json!({
-                "name": "Bruno RS Workspace",
-                "type": "default",
-                "pathname": default_path,
-                "collections": settings
-                    .workspace_collections
-                    .iter()
-                    .map(collection_json)
-                    .collect::<Vec<_>>(),
-            });
-        }
-        match settings.workspaces.iter().find(|w| w.uid == uid) {
-            Some(ws) => serde_json::json!({
-                "name": ws.name,
-                "type": "workspace",
-                "pathname": ws.path,
-                "docs": ws.docs,
-                "collections": ws.collections.iter().map(collection_json).collect::<Vec<_>>(),
-            }),
-            None => serde_json::json!({
-                "name": "Bruno RS Workspace",
-                "type": "default",
-                "pathname": default_path,
-                "collections": [],
-            }),
-        }
+        let (mut config, path) = {
+            let settings = self.settings.lock().unwrap();
+            let default_path = self.layout.root.to_string_lossy().replace('\\', "/");
+            let config = if uid == DEFAULT_WORKSPACE_UID {
+                serde_json::json!({
+                    "name": "Bruno RS Workspace",
+                    "type": "default",
+                    "pathname": default_path,
+                    "collections": settings
+                        .workspace_collections
+                        .iter()
+                        .map(collection_json)
+                        .collect::<Vec<_>>(),
+                })
+            } else {
+                match settings.workspaces.iter().find(|w| w.uid == uid) {
+                    Some(ws) => serde_json::json!({
+                        "name": ws.name,
+                        "type": "workspace",
+                        "pathname": ws.path,
+                        "docs": ws.docs,
+                        "collections": ws.collections.iter().map(collection_json).collect::<Vec<_>>(),
+                    }),
+                    None => serde_json::json!({
+                        "name": "Bruno RS Workspace",
+                        "type": "default",
+                        "pathname": default_path,
+                        "collections": [],
+                    }),
+                }
+            };
+            let path = config
+                .get("pathname")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(&default_path)
+                .to_string();
+            (config, path)
+        };
+
+        // `.env*` 文件列表随 workspace-opened 一起下发：前端工作台的
+        // `workspaceOpenedEvent` 会把 config 展开进 Redux，避免异步事件早到被丢。
+        let files = bruno_core::dotenv::list(Path::new(&path));
+        config["dotEnvFiles"] = serde_json::Value::Array(files.clone());
+        config["processEnvVariables"] = bruno_core::dotenv::process_env(&files);
+        config
     }
 
     /// 当前激活工作区的配置

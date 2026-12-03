@@ -29,6 +29,9 @@ pub fn build_vars(
     if let Some(global) = collection.get("globalEnvironmentVariables") {
         layers.push(crate::runner::json_vars(Some(global)));
     }
+    // `.env` 文件的值只在 `{{process.env.X}}` 形式下生效，键本身带前缀，
+    // 不会和同名普通变量打架。
+    layers.push(crate::dotenv::process_env_layer(collection));
     if let Some(root) = collection.get("root") {
         let holder = root.get("request").unwrap_or(root);
         let vars = holder

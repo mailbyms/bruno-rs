@@ -3870,6 +3870,21 @@ export const collectionsSlice = createSlice({
 
       collection.items = mergeTreeItems(collection.items, tree?.items || []);
       collection.environments = tree?.environments || [];
+      // `.env*` 随树一起下发：异步的 dotenv-file-update 可能早于集合创建被丢掉。
+      // `.env` 最后合并，同名变量覆盖 `.env.local` 等文件。
+      if (Array.isArray(tree?.dotEnvFiles)) {
+        collection.dotEnvFiles = tree.dotEnvFiles;
+        const processEnvVariables = {};
+        const apply = (file) => {
+          for (const variable of file?.variables || []) {
+            if (variable?.enabled === false || !variable?.name) continue;
+            processEnvVariables[variable.name] = variable.value ?? '';
+          }
+        };
+        tree.dotEnvFiles.filter((f) => f.filename !== '.env').forEach(apply);
+        tree.dotEnvFiles.filter((f) => f.filename === '.env').forEach(apply);
+        collection.processEnvVariables = processEnvVariables;
+      }
       if (tree?.root !== undefined) {
         collection.root = tree.root;
       }

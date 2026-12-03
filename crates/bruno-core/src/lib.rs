@@ -1,5 +1,6 @@
 pub mod collection;
 pub mod cookies;
+pub mod dotenv;
 pub mod edgegrid;
 pub mod envs;
 pub mod git;
