@@ -129,9 +129,10 @@ const AppTitleBar = () => {
   const [createWorkspaceModalOpen, setCreateWorkspaceModalOpen] = useState(false);
   const [importWorkspaceModalOpen, setImportWorkspaceModalOpen] = useState(false);
 
+  // 无边框后标题栏整片是拖动区（deep），这个 div 是可点击的下拉触发器，必须显式排除
   const WorkspaceName = forwardRef((props, ref) => {
     return (
-      <div ref={ref} className="workspace-name-container" {...props}>
+      <div ref={ref} className="workspace-name-container" data-tauri-drag-region="false" {...props}>
         <span data-testid="workspace-name" className={classNames('workspace-name', { 'italic text-muted': !activeWorkspace?.name })}>{getWorkspaceDisplayName(activeWorkspace?.name)}</span>
         <IconChevronDown size={14} stroke={1.5} className="chevron-icon" />
       </div>
@@ -275,7 +276,7 @@ const AppTitleBar = () => {
         <ImportWorkspace onClose={() => setImportWorkspaceModalOpen(false)} />
       )}
 
-      <div className="titlebar-content">
+      <div className="titlebar-content" data-tauri-drag-region="deep">
         <div className="titlebar-left">
           {showWindowControls && <AppMenu />}
 

@@ -591,6 +591,9 @@ const BRIDGED_EVENTS = [
   'main:collection-loading-state-updated-v2', 'main:bruno-config-update-v2',
   'main:display-error', 'main:app-loaded', 'main:cookies-update',
   'main:startup-open-collection',
+  // 自定义标题栏：无系统装饰后，最大化/全屏状态由 Rust 侧监听窗口事件回推
+  'main:window-maximized', 'main:window-unmaximized',
+  'main:enter-full-screen', 'main:leave-full-screen',
   // 集合 Runner 的进度事件流（started/queued/sent/received/results/ended）
   'main:run-folder-event',
   // WebSocket：payload 是 [requestId, collectionUid, eventData]

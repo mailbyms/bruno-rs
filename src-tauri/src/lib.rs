@@ -10,7 +10,7 @@ mod paths;
 mod state;
 mod watcher;
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 
 pub fn run() {
@@ -185,6 +185,39 @@ pub fn run() {
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_title("Bruno RS");
+                // 窗口装饰默认关闭（tauri.conf.json 里 decorations:false）：
+                // Windows/Linux 的标题栏与最小化/最大化/关闭全部由前端 AppTitleBar 负责。
+                // macOS 仍沿用系统红绿灯，这里把装饰恢复回来。
+                #[cfg(target_os = "macos")]
+                let _ = window.set_decorations(true);
+
+                // 无系统标题栏后，最大化/全屏状态没有原生视觉反馈，
+                // 必须把窗口事件回推给前端，自定义按钮图标才能跟着切换。
+                let handle = app.handle().clone();
+                let last_maximized = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let last_fullscreen = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                window.on_window_event(move |event| {
+                    if !matches!(event, tauri::WindowEvent::Resized(_)) {
+                        return;
+                    }
+                    let Some(win) = handle.get_webview_window("main") else {
+                        return;
+                    };
+                    let maximized = win.is_maximized().unwrap_or(false);
+                    if last_maximized.swap(maximized, std::sync::atomic::Ordering::SeqCst) != maximized {
+                        let _ = handle.emit(
+                            if maximized { "main:window-maximized" } else { "main:window-unmaximized" },
+                            (),
+                        );
+                    }
+                    let fullscreen = win.is_fullscreen().unwrap_or(false);
+                    if last_fullscreen.swap(fullscreen, std::sync::atomic::Ordering::SeqCst) != fullscreen {
+                        let _ = handle.emit(
+                            if fullscreen { "main:enter-full-screen" } else { "main:leave-full-screen" },
+                            (),
+                        );
+                    }
+                });
             }
             // 命令行传入集合路径时保存到 state，等 renderer:ready 时回推给前端
             let args: Vec<String> = std::env::args().skip(1).collect();
