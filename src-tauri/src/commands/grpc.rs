@@ -223,6 +223,24 @@ pub async fn grpc_start_connection(
         request_snapshot: snapshot,
         // 与 HTTP 请求共用代理 / 自定义 CA / 跳过校验
         transport: bruno_core::tls::Transport::from_options(Some(&state.request_defaults(Some(&collection)))),
+        // 四个生命周期钩子：前端 GrpcScript 面板存在 request.script.<hook>
+        scripts: bruno_core::grpc::GrpcScripts {
+            before_call_start: script_of(&request, "beforeCallStart"),
+            before_message_send: script_of(&request, "beforeMessageSend"),
+            after_message_receive: script_of(&request, "afterMessageReceive"),
+            after_call_end: script_of(&request, "afterCallEnd"),
+        },
+        vars,
+        collection_vars: collection_root_vars(&collection),
+        environment_vars: environment
+            .as_ref()
+            .and_then(|e| e.get("variables"))
+            .map(json_vars)
+            .unwrap_or_else(|| json!({})),
+        global_vars: collection
+            .get("globalEnvironmentVariables")
+            .map(json_vars)
+            .unwrap_or_else(|| json!({})),
     };
 
     state.grpc_hub.start(app, spec)?;
@@ -420,4 +438,51 @@ pub fn grpc_has_method(payload: Value) -> Result<Value, String> {
     let includes = grpc_proto::proto_includes(&dir, &collection);
     let pool = grpc_proto::compile(&[file], &includes).map_err(|e| e.to_string())?;
     Ok(json!({ "found": find_method(&pool, &method_path).is_some() }))
+}
+
+/// `request.script.<hook>` 的脚本文本
+fn script_of(request: &Value, hook: &str) -> String {
+    request
+        .get("script")
+        .and_then(|s| s.get(hook))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
+}
+
+/// 集合级变量（`root.vars.req` 或 `root.request.vars.req`），供 `pm.collectionVariables`
+fn collection_root_vars(collection: &Value) -> Value {
+    let root = collection.get("root").unwrap_or(&Value::Null);
+    let holder = root.get("request").unwrap_or(root);
+    let vars = holder
+        .get("vars")
+        .and_then(|v| v.get("req").or(Some(v)))
+        .or_else(|| holder.get("variables"));
+    vars.map(json_vars).unwrap_or_else(|| json!({}))
+}
+
+/// `[{name,value}]` → `{name: value}`（脚本 scope 用对象更方便）
+fn json_vars(value: &Value) -> Value {
+    let mut out = serde_json::Map::new();
+    match value {
+        Value::Array(list) => {
+            for entry in list {
+                let Some(name) = entry.get("name").and_then(Value::as_str) else { continue };
+                if name.is_empty() {
+                    continue;
+                }
+                let text = entry
+                    .get("value")
+                    .map(|v| match v {
+                        Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    })
+                    .unwrap_or_default();
+                out.insert(name.to_string(), Value::String(text));
+            }
+        }
+        Value::Object(map) => return Value::Object(map.clone()),
+        _ => {}
+    }
+    Value::Object(out)
 }
