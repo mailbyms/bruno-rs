@@ -53,6 +53,8 @@ pub struct GrpcSpec {
     pub timeout: Option<Duration>,
     /// `grpc:request` 的 eventData
     pub request_snapshot: Value,
+    /// 代理与 TLS（与 HTTP 请求同一套偏好）
+    pub transport: crate::tls::Transport,
 }
 
 enum Cmd {
@@ -186,16 +188,51 @@ async fn run(spec: GrpcSpec, emit: Emit, on_exit: Arc<dyn Fn() + Send + Sync>, c
     emit("grpc:request", p3(spec.request_snapshot.clone()));
 
     let endpoint = normalize_endpoint(&spec.url);
-    let channel = match Endpoint::from_shared(endpoint.clone()) {
-        Ok(ep) => match ep.connect_timeout(Duration::from_secs(10)).connect().await {
-            Ok(c) => c,
-            Err(e) => {
-                emit("grpc:error", p3(json!({ "error": { "code": 14, "details": format!("连接 {endpoint} 失败：{e}") } })));
-                finish(&emit, &p3);
-                on_exit();
-                return;
-            }
+    // 代理 / 自定义 CA / 跳过校验都走自己的 connector：
+    // tonic 的 ClientTlsConfig 不支持「跳过校验」，也没法挂代理
+    let use_connector = !spec.transport.is_default();
+    let connector = match crate::tls::client_config(&spec.transport.tls, use_connector) {
+        Ok(config) => crate::tls::TunnelConnector {
+            proxy: match spec.transport.proxy.as_ref() {
+                Some(proxy) => match crate::tls::ProxyTunnel::from_config(proxy) {
+                    Ok(tunnel) => tunnel,
+                    Err(e) => {
+                        emit("grpc:error", p3(json!({ "error": { "code": 3, "details": e } })));
+                        finish(&emit, &p3);
+                        on_exit();
+                        return;
+                    }
+                },
+                None => None,
+            },
+            tls: config,
         },
+        Err(e) => {
+            emit("grpc:error", p3(json!({ "error": { "code": 3, "details": format!("TLS 配置错误：{e}") } })));
+            finish(&emit, &p3);
+            on_exit();
+            return;
+        }
+    };
+    let channel = match Endpoint::from_shared(endpoint.clone()) {
+        Ok(ep) => {
+            let ep = ep.connect_timeout(Duration::from_secs(10));
+            // 全默认时仍走 tonic 自带 TLS，避免我们自己的连接器抢走默认信任库
+            let connected = if use_connector {
+                ep.connect_with_connector(connector).await
+            } else {
+                ep.connect().await
+            };
+            match connected {
+                Ok(c) => c,
+                Err(e) => {
+                    emit("grpc:error", p3(json!({ "error": { "code": 14, "details": format!("连接 {endpoint} 失败：{e}") } })));
+                    finish(&emit, &p3);
+                    on_exit();
+                    return;
+                }
+            }
+        }
         Err(e) => {
             emit(
                 "grpc:error",

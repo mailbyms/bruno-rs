@@ -12,6 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream};
 
 /// 事件出口：`(事件名, 完整 payload)`。payload 一般已是数组（三元组）。
 pub type Emit = Arc<dyn Fn(&'static str, Value) + Send + Sync>;
@@ -55,7 +56,59 @@ pub struct WsSpec {
     pub keep_alive: Option<Duration>,
     /// `main:ws:request` 的 eventData（前端写进 item.requestSent）
     pub request_snapshot: Value,
+    /// 代理与 TLS（与 HTTP 请求同一套偏好）
+    pub transport: crate::tls::Transport,
 }
+
+type WsStream = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// 建连：全默认时走 tungstenite 自带路径；配了代理或自定义 TLS 时自己铺连接。
+///
+/// tungstenite 不管代理，所以代理场景要自己 CONNECT 出隧道，再把这条流交给
+/// `client_async_tls_with_config`（它负责 `wss` 的 TLS 握手）。
+async fn connect(
+    spec: &WsSpec,
+    request: http::Request<()>,
+) -> Result<(WsStream, tokio_tungstenite::tungstenite::handshake::client::Response), String> {
+    let proxy = match spec.transport.proxy.as_ref() {
+        Some(proxy) => crate::tls::ProxyTunnel::from_config(proxy)?,
+        None => None,
+    };
+    if proxy.is_none() && spec.transport.tls.is_default() {
+        return tokio_tungstenite::connect_async(request)
+            .await
+            .map_err(|e| e.to_string());
+    }
+    // 自己铺连接时，即便 TLS 是默认设置也要有配置（否则 wss 会退化成明文）
+    let connector = match crate::tls::client_config(&spec.transport.tls, true) {
+        Ok(Some(config)) => Some(Connector::Rustls(config)),
+        Ok(None) => None,
+        Err(e) => return Err(format!("TLS 配置错误：{e}")),
+    };
+
+    let parsed = url::Url::parse(&spec.url).map_err(|e| format!("无效的 WebSocket URL：{e}"))?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "WebSocket URL 缺少主机名".to_string())?
+        .to_string();
+    let port = parsed
+        .port_or_known_default()
+        .ok_or_else(|| "WebSocket URL 缺少端口".to_string())?;
+
+    let stream = match &proxy {
+        Some(tunnel) => tunnel
+            .connect(&host, port)
+            .await
+            .map_err(|e| format!("通过代理 {} 连接 {host}:{port} 失败：{e}", tunnel.authority))?,
+        None => tokio::net::TcpStream::connect((host.as_str(), port))
+            .await
+            .map_err(|e| format!("连接 {host}:{port} 失败：{e}"))?,
+    };
+    tokio_tungstenite::client_async_tls_with_config(request, stream, None, connector)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 
 enum Cmd {
     Text(String),
@@ -167,7 +220,7 @@ pub fn spawn(
         }
 
         let timeout = spec.timeout.unwrap_or(Duration::from_secs(30));
-        let connected = tokio::time::timeout(timeout, tokio_tungstenite::connect_async(request)).await;
+        let connected = tokio::time::timeout(timeout, connect(&spec, request)).await;
 
         let (stream, response) = match connected {
             Err(_) => {

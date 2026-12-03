@@ -386,6 +386,7 @@ dependencies = [
  "hex",
  "hmac 0.13.0",
  "http",
+ "hyper-util",
  "md-5",
  "percent-encoding",
  "prost",
@@ -407,8 +408,10 @@ dependencies = [
  "tokio-stream",
  "tokio-tungstenite",
  "tonic",
+ "tower-service",
  "url",
  "uuid",
+ "webpki-roots 1.0.12",
  "zip",
 ]
 

@@ -221,6 +221,8 @@ pub async fn grpc_start_connection(
         source,
         timeout,
         request_snapshot: snapshot,
+        // 与 HTTP 请求共用代理 / 自定义 CA / 跳过校验
+        transport: bruno_core::tls::Transport::from_options(Some(&state.request_defaults(Some(&collection)))),
     };
 
     state.grpc_hub.start(app, spec)?;

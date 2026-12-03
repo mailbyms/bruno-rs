@@ -187,6 +187,8 @@ pub async fn ws_start_connection(
             .filter(|v| *v > 0)
             .map(Duration::from_millis),
         request_snapshot: snapshot,
+        // 与 HTTP 请求共用代理 / 自定义 CA / 跳过校验
+        transport: bruno_core::tls::Transport::from_options(Some(&state.request_defaults(Some(&collection)))),
     };
 
     state.ws_hub.start(app, spec)?;

@@ -90,6 +90,7 @@ fn ws_spec(url: String, request_id: &str) -> WsSpec {
         keep_alive: None,
         request_snapshot: json!({ "url": url.clone(), "headers": [] }),
         url,
+        transport: Default::default(),
     }
 }
 
@@ -239,6 +240,7 @@ async fn grpc_unreachable_endpoint_emits_error() {
         },
         timeout: Some(Duration::from_secs(3)),
         request_snapshot: json!({ "url": "127.0.0.1:1", "method": "/echo.Echo/Unary" }),
+        transport: Default::default(),
     };
     let _call = grpc::spawn(spec, emit, on_exit);
 
@@ -251,6 +253,46 @@ async fn grpc_unreachable_endpoint_emits_error() {
     wait_for_event(&events, "grpc:server-end-stream", Duration::from_secs(5))
         .await
         .expect("结束时应发 grpc:server-end-stream");
+}
+
+/// 配了代理且代理连不上：走自定义 connector，错误信息里要能看出是代理问题
+#[tokio::test]
+async fn grpc_reports_proxy_failure() {
+    let (events, emit) = recorder();
+    let on_exit = Arc::new(|| {});
+    let dir = protocols_dir();
+    let spec = GrpcSpec {
+        request_id: "grpc-proxy".into(),
+        collection_uid: "coll".into(),
+        url: "127.0.0.1:1".into(),
+        method_path: "/echo.Echo/Unary".into(),
+        method_type: "unary".into(),
+        metadata: vec![],
+        messages: vec![r#"{"message":"hi"}"#.into()],
+        source: Source::Proto {
+            files: vec![dir.join("echo.proto")],
+            includes: vec![dir],
+        },
+        timeout: Some(Duration::from_secs(3)),
+        request_snapshot: json!({ "url": "127.0.0.1:1", "method": "/echo.Echo/Unary" }),
+        transport: bruno_core::tls::Transport {
+            tls: Default::default(),
+            // 无人监听的代理端口
+            proxy: Some(bruno_core::ProxyConfig {
+                url: "http://127.0.0.1:9".into(),
+                ..Default::default()
+            }),
+        },
+    };
+    let _call = grpc::spawn(spec, emit, on_exit);
+    let error = wait_for_event(&events, "grpc:error", Duration::from_secs(20))
+        .await
+        .expect("代理连不上应发 grpc:error");
+    let details = payload_data(&error)["error"]["details"].as_str().unwrap_or("").to_string();
+    assert!(
+        details.contains("连接") || details.contains("refused") || details.contains("os error"),
+        "错误信息应保留底层原因：{details}"
+    );
 }
 
 fn temp_dir(name: &str) -> PathBuf {
@@ -362,4 +404,212 @@ fn saves_and_reloads_websocket_and_grpc_requests() {
     assert_eq!(grpc_request["script"]["beforeCallStart"], json!("console.log('before')"));
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------------
+// wss：自定义 CA / 跳过校验 / 走 HTTP 代理隧道
+// 证书在 tests/fixtures（与 integration.rs 的自签 HTTPS 测试同一套）
+// ---------------------------------------------------------------------------
+
+const TEST_CA_PEM: &str = include_str!("fixtures/ca.pem");
+const TEST_CERT_PEM: &str = include_str!("fixtures/server.pem");
+const TEST_KEY_PEM: &str = include_str!("fixtures/server.key");
+
+fn pem_body(pem: &str, label: &str) -> Vec<u8> {
+    use base64::Engine as _;
+    let begin = format!("-----BEGIN {label}-----");
+    let end = format!("-----END {label}-----");
+    let text = pem
+        .split_once(&begin)
+        .and_then(|(_, rest)| rest.split_once(&end))
+        .map(|(body, _)| body)
+        .unwrap_or("");
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    base64::engine::general_purpose::STANDARD
+        .decode(&compact)
+        .unwrap_or_default()
+}
+
+/// 起一个 TLS WebSocket echo 服务端，返回端口
+async fn spawn_wss_echo_server() -> u16 {
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+
+    let cert = CertificateDer::from(pem_body(TEST_CERT_PEM, "CERTIFICATE"));
+    let key = PrivateKeyDer::try_from(pem_body(TEST_KEY_PEM, "PRIVATE KEY")).expect("key");
+    let config = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert], key)
+        .expect("server config");
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                let Ok(tls) = acceptor.accept(stream).await else { return };
+                let Ok(mut socket) = tokio_tungstenite::accept_async(tls).await else { return };
+                while let Some(Ok(message)) = socket.next().await {
+                    match message {
+                        Message::Text(text) => {
+                            let _ = socket.send(Message::Text(format!("echo:{text}").into())).await;
+                        }
+                        Message::Close(_) => break,
+                        _ => {}
+                    }
+                }
+            });
+        }
+    });
+    port
+}
+
+async fn wait_ws_echo(events: &Events, needle: &str, timeout: Duration) -> Option<String> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    while tokio::time::Instant::now() < deadline {
+        let found = events
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(name, payload)| {
+                name == "main:ws:message"
+                    && payload_data(payload)["type"] == json!("incoming")
+                    && payload_data(payload)["message"].as_str() == Some(needle)
+            })
+            .map(|(_, payload)| payload_data(payload)["message"].as_str().unwrap_or("").to_string());
+        if found.is_some() {
+            return found;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    None
+}
+
+#[tokio::test]
+async fn wss_connect_uses_custom_ca() {
+    let port = spawn_wss_echo_server().await;
+    let (events, emit) = recorder();
+    let mut spec = ws_spec(format!("wss://127.0.0.1:{port}"), "wss-ca");
+    spec.transport = bruno_core::tls::Transport {
+        tls: bruno_core::tls::TlsSettings {
+            verify: true,
+            ca_pem: Some(TEST_CA_PEM.to_string()),
+            keep_default_ca: Some(false),
+        },
+        proxy: None,
+    };
+    let conn = ws::spawn(spec, emit, Arc::new(|| {}));
+    wait_for_event(&events, "main:ws:open", Duration::from_secs(5))
+        .await
+        .expect("自定义 CA 应能完成 wss 握手");
+    assert!(conn.send_text("ping".into()));
+    assert_eq!(
+        wait_ws_echo(&events, "echo:ping", Duration::from_secs(5)).await,
+        Some("echo:ping".to_string())
+    );
+    conn.close();
+}
+
+#[tokio::test]
+async fn wss_without_trust_fails_then_verify_off_succeeds() {
+    let port = spawn_wss_echo_server().await;
+
+    // 默认信任库不认识自签证书
+    let (events, emit) = recorder();
+    let spec = ws_spec(format!("wss://127.0.0.1:{port}"), "wss-none");
+    ws::spawn(spec, emit, Arc::new(|| {}));
+    let error = wait_for_event(&events, "main:ws:error", Duration::from_secs(10))
+        .await
+        .expect("缺少 main:ws:error");
+    let text = payload_data(&error)["error"].as_str().unwrap_or("").to_lowercase();
+    assert!(
+        text.contains("certificate") || text.contains("tls") || text.contains("invalid"),
+        "错误信息要能看出是证书问题：{text}"
+    );
+
+    // 关掉校验就能连上
+    let (events, emit) = recorder();
+    let mut spec = ws_spec(format!("wss://127.0.0.1:{port}"), "wss-skip");
+    spec.transport = bruno_core::tls::Transport {
+        tls: bruno_core::tls::TlsSettings { verify: false, ..Default::default() },
+        proxy: None,
+    };
+    let conn = ws::spawn(spec, emit, Arc::new(|| {}));
+    wait_for_event(&events, "main:ws:open", Duration::from_secs(5))
+        .await
+        .expect("verify=false 时不应校验证书");
+    conn.close();
+}
+
+#[tokio::test]
+async fn wss_goes_through_http_proxy_tunnel() {
+    let port = spawn_wss_echo_server().await;
+
+    // 极简 CONNECT 代理：记录请求行，然后双向转发
+    let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_port = proxy_listener.local_addr().unwrap().port();
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_clone = seen.clone();
+    tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        while let Ok((mut client, _)) = proxy_listener.accept().await {
+            let seen = seen_clone.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 1024];
+                loop {
+                    let Ok(n) = client.read(&mut chunk).await else { return };
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let head = String::from_utf8_lossy(&buf).to_string();
+                seen.lock().unwrap().push(head.lines().next().unwrap_or("").to_string());
+                let target = head.split_whitespace().nth(1).unwrap_or("").to_string();
+                let Ok(mut upstream) = tokio::net::TcpStream::connect(&target).await else {
+                    let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n").await;
+                    return;
+                };
+                let _ = client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await;
+                let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+            });
+        }
+    });
+
+    let (events, emit) = recorder();
+    let mut spec = ws_spec(format!("wss://127.0.0.1:{port}"), "wss-proxy");
+    spec.transport = bruno_core::tls::Transport {
+        tls: bruno_core::tls::TlsSettings {
+            verify: true,
+            ca_pem: Some(TEST_CA_PEM.to_string()),
+            keep_default_ca: Some(false),
+        },
+        proxy: Some(bruno_core::ProxyConfig {
+            url: format!("http://127.0.0.1:{proxy_port}"),
+            bypass: None,
+            username: None,
+            password: None,
+        }),
+    };
+    let conn = ws::spawn(spec, emit, Arc::new(|| {}));
+    wait_for_event(&events, "main:ws:open", Duration::from_secs(8))
+        .await
+        .expect("应当通过代理隧道完成 wss 握手");
+    let first = seen.lock().unwrap().first().cloned().unwrap_or_default();
+    assert_eq!(first, format!("CONNECT 127.0.0.1:{port} HTTP/1.1"));
+    assert!(conn.send_text("through".into()));
+    assert_eq!(
+        wait_ws_echo(&events, "echo:through", Duration::from_secs(5)).await,
+        Some("echo:through".to_string())
+    );
+    conn.close();
 }

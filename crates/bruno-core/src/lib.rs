@@ -20,6 +20,7 @@ pub mod postman;
 pub mod runner;
 pub mod runner_batch;
 pub mod scripts;
+pub mod tls;
 pub mod ws;
 
 pub use collection::{load_collection, Collection};
