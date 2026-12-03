@@ -551,9 +551,9 @@ WS / gRPC 的事件同样沿用原版名字。payload 统一是三元组数组 `
   `main:ws:error`、`main:ws:disconnecting`、`main:ws:close`、`main:ws:connections-changed`。
   前端还监听 `main:ws:redirect`（原版用于 HTTP 升级跳转），本实现不发。
 - gRPC 实发：`grpc:request`、`grpc:message`、`grpc:response`、`grpc:metadata`、`grpc:status`、`grpc:error`、
-  `grpc:server-end-stream`、`grpc:connections-changed`。
-  前端还会监听 `grpc:script-error`、`grpc:test-results`、`grpc:server-cancel-stream`——因为 gRPC 脚本编排未接，
-  这三个目前不会发出（不影响面板可用）。注意 `grpc:before-call-start` 这类名字是**磁盘上的脚本钩子键**，
+  `grpc:server-end-stream`、`grpc:connections-changed`，以及脚本相关的 `grpc:script-error`、
+  `grpc:test-results`（带 `scriptType` / `messageIndex`）。前端还监听 `grpc:server-cancel-stream`，
+  本实现不发（客户端取消流未接）。注意 `grpc:before-call-start` 这类名字是**磁盘上的脚本钩子键**，
   不是事件。
 - `main:ws:connections-changed` 与 `grpc:connections-changed` 的 payload 是**只含一个元素的数组**
   `[[id, ...]]`，前端 `updateActiveConnectionsInStore` 直接把它当活动连接 id 列表用，包错层级侧栏状态不刷新。
