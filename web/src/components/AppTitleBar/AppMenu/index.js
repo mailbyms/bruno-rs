@@ -1,8 +1,7 @@
-import React, { useState } from 'react';
-import { IconMenu2 } from '@tabler/icons';
+import React, { useEffect, useMemo, useState } from 'react';
+import classNames from 'classnames';
 import styled from 'styled-components';
 import MenuDropdown from 'ui/MenuDropdown';
-import ActionIcon from 'ui/ActionIcon';
 import Modal from 'components/Modal';
 import StyledWrapper from './StyledWrapper';
 
@@ -20,146 +19,144 @@ const AboutBody = styled.div`
   }
 `;
 
+const shortcut = (text) => <span className="shortcut">{text}</span>;
+
+/**
+ * 顶部菜单栏：文件 / 编辑 / 视图 / 帮助 常驻显示，点一项展开对应下拉。
+ * 同一时间只允许一个菜单展开；某个菜单已展开时，鼠标划过其它项直接切换。
+ */
 const AppMenu = () => {
-  const [isOpen, setIsOpen] = useState(false);
+  const [openId, setOpenId] = useState(null);
   const [aboutOpen, setAboutOpen] = useState(false);
   const { ipcRenderer } = window;
 
-  const menuItems = [
-    {
-      id: 'file',
-      label: '文件',
-      submenu: [
-        {
-          id: 'open-collection',
-          label: '打开集合',
-          onClick: () => ipcRenderer?.send('renderer:open-collection')
-        },
-        { type: 'divider', id: 'file-div-1' },
-        {
-          id: 'preferences',
-          label: '偏好设置',
-          rightSection: <span className="shortcut">Ctrl+,</span>,
-          onClick: () => ipcRenderer?.invoke('renderer:open-preferences')
-        },
-        { type: 'divider', id: 'file-div-2' },
-        {
-          id: 'quit',
-          label: '退出',
-          rightSection: <span className="shortcut">Alt+F4</span>,
-          onClick: () => ipcRenderer?.send('renderer:window-close')
-        }
-      ]
-    },
-    {
-      id: 'edit',
-      label: '编辑',
-      submenu: [
-        {
-          id: 'undo',
-          label: '撤销',
-          rightSection: <span className="shortcut">Ctrl+Z</span>,
-          onClick: () => document.execCommand('undo')
-        },
-        {
-          id: 'redo',
-          label: '重做',
-          rightSection: <span className="shortcut">Ctrl+Y</span>,
-          onClick: () => document.execCommand('redo')
-        },
-        { type: 'divider', id: 'edit-div-1' },
-        {
-          id: 'cut',
-          label: '剪切',
-          rightSection: <span className="shortcut">Ctrl+X</span>,
-          onClick: () => document.execCommand('cut')
-        },
-        {
-          id: 'copy',
-          label: '复制',
-          rightSection: <span className="shortcut">Ctrl+C</span>,
-          onClick: () => document.execCommand('copy')
-        },
-        {
-          id: 'paste',
-          label: '粘贴',
-          rightSection: <span className="shortcut">Ctrl+V</span>,
-          onClick: () => document.execCommand('paste')
-        },
-        { type: 'divider', id: 'edit-div-2' },
-        {
-          id: 'select-all',
-          label: '全选',
-          rightSection: <span className="shortcut">Ctrl+A</span>,
-          onClick: () => document.execCommand('selectAll')
-        }
-      ]
-    },
-    {
-      id: 'view',
-      label: '视图',
-      submenu: [
-        {
-          id: 'toggle-devtools',
-          label: '开发者工具',
-          rightSection: <span className="shortcut">Ctrl+Shift+I</span>,
-          onClick: () => ipcRenderer?.invoke('renderer:toggle-devtools')
-        },
-        { type: 'divider', id: 'view-div-1' },
-        {
-          id: 'reset-zoom',
-          label: '重置缩放',
-          rightSection: <span className="shortcut">Ctrl+0</span>,
-          onClick: () => ipcRenderer?.invoke('renderer:reset-zoom')
-        },
-        {
-          id: 'zoom-in',
-          label: '放大',
-          rightSection: <span className="shortcut">Ctrl++</span>,
-          onClick: () => ipcRenderer?.invoke('renderer:zoom-in')
-        },
-        {
-          id: 'zoom-out',
-          label: '缩小',
-          rightSection: <span className="shortcut">Ctrl+-</span>,
-          onClick: () => ipcRenderer?.invoke('renderer:zoom-out')
-        },
-        { type: 'divider', id: 'view-div-2' },
-        {
-          id: 'toggle-fullscreen',
-          label: '全屏',
-          rightSection: <span className="shortcut">F11</span>,
-          onClick: () => ipcRenderer?.invoke('renderer:toggle-fullscreen')
-        }
-      ]
-    },
-    {
-      id: 'help',
-      label: '帮助',
-      submenu: [
-        {
-          id: 'about',
-          label: '关于 Bruno RS',
-          onClick: () => setAboutOpen(true)
-        }
-      ]
-    }
-  ];
+  const menus = useMemo(
+    () => [
+      {
+        id: 'file',
+        label: '文件',
+        items: [
+          {
+            id: 'open-collection',
+            label: '打开集合',
+            onClick: () => ipcRenderer?.send('renderer:open-collection')
+          },
+          { type: 'divider', id: 'file-div-1' },
+          {
+            id: 'preferences',
+            label: '偏好设置',
+            rightSection: shortcut('Ctrl+,'),
+            onClick: () => ipcRenderer?.invoke('renderer:open-preferences')
+          },
+          { type: 'divider', id: 'file-div-2' },
+          {
+            id: 'quit',
+            label: '退出',
+            rightSection: shortcut('Alt+F4'),
+            onClick: () => ipcRenderer?.send('renderer:window-close')
+          }
+        ]
+      },
+      {
+        id: 'edit',
+        label: '编辑',
+        items: [
+          { id: 'undo', label: '撤销', rightSection: shortcut('Ctrl+Z'), onClick: () => document.execCommand('undo') },
+          { id: 'redo', label: '重做', rightSection: shortcut('Ctrl+Y'), onClick: () => document.execCommand('redo') },
+          { type: 'divider', id: 'edit-div-1' },
+          { id: 'cut', label: '剪切', rightSection: shortcut('Ctrl+X'), onClick: () => document.execCommand('cut') },
+          { id: 'copy', label: '复制', rightSection: shortcut('Ctrl+C'), onClick: () => document.execCommand('copy') },
+          { id: 'paste', label: '粘贴', rightSection: shortcut('Ctrl+V'), onClick: () => document.execCommand('paste') },
+          { type: 'divider', id: 'edit-div-2' },
+          { id: 'select-all', label: '全选', rightSection: shortcut('Ctrl+A'), onClick: () => document.execCommand('selectAll') }
+        ]
+      },
+      {
+        id: 'view',
+        label: '视图',
+        items: [
+          {
+            id: 'toggle-devtools',
+            label: '开发者工具',
+            rightSection: shortcut('Ctrl+Shift+I'),
+            onClick: () => ipcRenderer?.invoke('renderer:toggle-devtools')
+          },
+          { type: 'divider', id: 'view-div-1' },
+          {
+            id: 'reset-zoom',
+            label: '重置缩放',
+            rightSection: shortcut('Ctrl+0'),
+            onClick: () => ipcRenderer?.invoke('renderer:reset-zoom')
+          },
+          {
+            id: 'zoom-in',
+            label: '放大',
+            rightSection: shortcut('Ctrl++'),
+            onClick: () => ipcRenderer?.invoke('renderer:zoom-in')
+          },
+          {
+            id: 'zoom-out',
+            label: '缩小',
+            rightSection: shortcut('Ctrl+-'),
+            onClick: () => ipcRenderer?.invoke('renderer:zoom-out')
+          },
+          { type: 'divider', id: 'view-div-2' },
+          {
+            id: 'toggle-fullscreen',
+            label: '全屏',
+            rightSection: shortcut('F11'),
+            onClick: () => ipcRenderer?.invoke('renderer:toggle-fullscreen')
+          }
+        ]
+      },
+      {
+        id: 'help',
+        label: '帮助',
+        items: [{ id: 'about', label: '关于 Bruno RS', onClick: () => setAboutOpen(true) }]
+      }
+    ],
+    [ipcRenderer]
+  );
+
+  // 菜单展开时用 ←/→ 在菜单栏里横向切换（↑/↓/Enter/Esc 由 MenuDropdown 自己处理）
+  useEffect(() => {
+    if (!openId) return;
+    const onKeyDown = (event) => {
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+      event.preventDefault();
+      const index = menus.findIndex((menu) => menu.id === openId);
+      if (index === -1) return;
+      const step = event.key === 'ArrowRight' ? 1 : menus.length - 1;
+      setOpenId(menus[(index + step) % menus.length].id);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [openId, menus]);
 
   return (
     <>
-      <StyledWrapper>
-        <MenuDropdown
-          opened={isOpen}
-          onChange={setIsOpen}
-          placement="bottom-start"
-          showTickMark={false}
-          items={menuItems}
-        >
-          <ActionIcon label="菜单" size="lg">
-            <IconMenu2 size={16} stroke={1.5} />
-          </ActionIcon>
-        </MenuDropdown>
+      <StyledWrapper className="app-menu">
+        {menus.map((menu) => (
+          <MenuDropdown
+            key={menu.id}
+            items={menu.items}
+            placement="bottom-start"
+            showTickMark={false}
+            opened={openId === menu.id}
+            onChange={(open) => setOpenId(open ? menu.id : null)}
+          >
+            <button
+              type="button"
+              className={classNames('menubar-item', { 'is-open': openId === menu.id })}
+              data-testid={`menubar-${menu.id}`}
+              onMouseEnter={() => {
+                if (openId && openId !== menu.id) setOpenId(menu.id);
+              }}
+            >
+              {menu.label}
+            </button>
+          </MenuDropdown>
+        ))}
       </StyledWrapper>
 
       {aboutOpen && (

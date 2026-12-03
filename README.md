@@ -199,6 +199,10 @@ npm run build:app
 target/debug/bruno-rs.exe "C:/Users/DM/Documents/workspace/github/bruno-rs/fixtures/shop"
 ```
 
+**单实例**：再次启动 exe 时，新进程只把命令行（含集合路径）转交给已运行实例，
+把它的窗口提到前台后自己退出；已运行实例会顺手打开转交过来的集合。
+回归脚本要同时跑多个隔离实例时，用 `BRUNO_RS_ALLOW_MULTI=1` 关掉这个保护。
+
 示例集合：`fixtures/demo`（最小 GET）、`fixtures/shop`（嵌套文件夹 + POST JSON body）、
 `fixtures/scripted`（脚本 / 断言 / multipart）、`fixtures/protocols`（WebSocket + gRPC）。
 
@@ -208,7 +212,8 @@ target/debug/bruno-rs.exe "C:/Users/DM/Documents/workspace/github/bruno-rs/fixtu
 node scripts/mock-server.mjs          # 127.0.0.1:18081 回显服务，不依赖外网
 node scripts/ws-echo-server.mjs       # 127.0.0.1:18082 WebSocket echo（零依赖）
 
-# 隔离数据目录 + CDP 启动应用
+# 隔离数据目录 + CDP 启动应用（BRUNO_RS_ALLOW_MULTI 让它可以和日常实例并存）
+BRUNO_RS_ALLOW_MULTI=1 \
 BRUNO_RS_DATA_DIR=/tmp/brs-data \
 WEBVIEW2_USER_DATA_FOLDER=/tmp/brs-wv \
 WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9236 \
@@ -387,6 +392,26 @@ cargo test -p bruno-core              # 57 个测试（38 单测 + 6 核心 + 7 
 - 最大化/还原图标要由后端驱动：`lib.rs` 监听 `WindowEvent::Resized`，比对
   `is_maximized` / `is_fullscreen` 变化后 emit `main:window-maximized|window-unmaximized`、
   `main:enter-full-screen|leave-full-screen`，这四个事件已在 shim 的 `BRIDGED_EVENTS` 里。
+
+### 顶部菜单栏
+
+- 标题栏常驻「文件 / 编辑 / 视图 / 帮助」四个文字项（`AppMenu` 里的 `menus` 数组），
+  每项是一个受控 `MenuDropdown`（`opened={openId === id}` + `onChange`），
+  同一时间只允许一个展开，已展开时鼠标划过其它项直接切换，←/→ 也能切换。
+- 菜单项文案与 `App.handleMenuAction()` 无关：这里走 IPC（`renderer:open-collection`、
+  `renderer:open-preferences` …），改菜单只改 `AppMenu/index.js` 的 `menus`。
+- 触发器必须是 `<button>`：可点击元素会被 `data-tauri-drag-region="deep"` 自动跳过，
+  换成 div 点击就会变成拖窗。
+
+### 单实例
+
+- `tauri-plugin-single-instance` 必须**第一个**注册（在 dialog/opener 之前）。
+- 第二个进程不会进 `Builder::run`：它把 `argv` + `cwd` 通过 `WM_COPYDATA` 交给第一个实例
+  （插件已替它调 `AllowSetForegroundWindow`，所以回调里的 `set_focus` 能生效），然后退出码 0。
+- 回调里 `unminimize → show → set_focus`，Windows 再短暂 `set_always_on_top(true)` 200ms 兜底；
+  带集合路径启动时 emit `main:startup-open-collection`，前端转成 `renderer:open-collection`。
+- 互斥体名是 `tauri.conf.json` 的 `identifier`（`app.brunors.desktop-sim`），**与数据目录无关**：
+  测试时多个隔离实例必须加 `BRUNO_RS_ALLOW_MULTI=1`，否则第二个实例会直接退出。
 
 ### 已知范围（尚未覆盖）
 

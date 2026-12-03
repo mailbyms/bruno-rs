@@ -12,6 +12,35 @@ mod watcher;
 
 use tauri::{Emitter, Manager};
 
+/// 单实例模式下，第二个进程进入这里：把已有窗口提到前台，顺带把它的集合路径转交过去。
+fn focus_existing_instance<R: tauri::Runtime>(app: &tauri::AppHandle<R>, argv: &[String]) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        // 单实例插件已替第二个进程调用 AllowSetForegroundWindow，正常情况 set_focus 就够；
+        // Windows 偶尔仍把窗口压在后面，短暂置顶再撤回来强制提到最前。
+        #[cfg(target_os = "windows")]
+        {
+            let _ = window.set_always_on_top(true);
+            let _ = window.set_focus();
+            let top_window = window.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                let _ = top_window.set_always_on_top(false);
+            });
+        }
+    }
+
+    // `bruno-rs.exe <集合路径>` 再点一次时，让已有实例打开这个集合，而不是忽略参数
+    let forwarded = argv
+        .iter()
+        .skip(1)
+        .find(|arg| !arg.starts_with('-') && std::path::Path::new(arg).exists());
+    if let Some(path) = forwarded {
+        let _ = app.emit("main:startup-open-collection", path.replace('\\', "/"));
+    }
+}
 
 pub fn run() {
     let state = state::AppState::init().unwrap_or_else(|error| {
@@ -26,7 +55,17 @@ pub fn run() {
         std::env::var_os(paths::DATA_DIR_ENV)
     );
 
-    tauri::Builder::default()
+    // 只允许一个实例：第二个进程把命令行转交给第一个实例后自行退出。
+    // 回归脚本需要并行跑多个隔离实例时设 BRUNO_RS_ALLOW_MULTI=1 关掉这个保护。
+    let allow_multi_instance = std::env::var_os("BRUNO_RS_ALLOW_MULTI").is_some();
+    let mut builder = tauri::Builder::default();
+    if !allow_multi_instance {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            focus_existing_instance(app, &argv);
+        }));
+    }
+
+    builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(state)
