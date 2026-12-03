@@ -108,6 +108,17 @@ const PHRASES = {
   'Headers': '请求头',
   'Header': '请求头',
   'No headers': '无请求头',
+  // 请求头面板的分组标题与展开按钮：纯游词表会拼出「Inherited & 运行时长请求头」
+  // 「请求请求头 (0)」，必须给精确短语。
+  'Request Headers': '请求头',
+  'Inherited & Runtime Headers': '继承与运行时请求头',
+  'Show Additional Headers': '显示额外请求头',
+  'Hide Additional Headers': '隐藏额外请求头',
+  // 继承头/运行时默认头的来源提示与说明
+  'Automatically added at runtime': '运行时自动添加',
+  'Automatically added at runtime. Required by HTTP, cannot be omitted': '运行时自动添加。HTTP 协议必需，不可省略',
+  'Unnamed': '未命名',
+  'Header name cannot contain spaces or newlines': '请求头名称不能包含空格或换行',
   'Query Params': '查询参数',
   'Query': '查询',
   'Body': '请求体',
@@ -665,7 +676,11 @@ function byWords(text) {
 const COUNT_PATTERNS = [
   [/^(\d+)\s+requests?\s+in\s+collection$/, '$1 个集合请求'],
   [/^(\d+)\s+collection\s+environments?$/, '$1 个集合环境'],
-  [/^(\d+)\s+global\s+environments?$/, '$1 个全局环境']
+  [/^(\d+)\s+global\s+environments?$/, '$1 个全局环境'],
+  // 请求头面板底部按钮带数量（`Show Additional Headers (5)`）
+  [/^(Show|Hide) Additional Headers \((\d+)\)$/, (match, action, count) => `${action === 'Show' ? '显示' : '隐藏'}额外请求头 (${count})`],
+  // 继承头的来源提示：`Open headers in collection “Demo”`（引号是中文弯引号）
+  [/^Open headers in (collection|folder) “(.+)”$/, (match, kind, name) => `打开${kind === 'folder' ? '文件夹' : '集合'}“${name}”的请求头`]
 ];
 
 // 域名 / IPv4（可带端口）/ 以斜杠开头的 URL 路径：这些是数据，不是界面文案

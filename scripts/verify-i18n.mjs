@@ -100,7 +100,20 @@ const cases = [
   ['DELETE', 'DELETE'],
   ['OPTIONS', 'OPTIONS'],
   // 但大小写混排的按钮文案仍要翻
-  ['Delete', '删除']
+  ['Delete', '删除'],
+  // 请求头面板：分组标题与展开按钮属于界面文案，逐词翻译会拼出
+  // 「Inherited & 运行时长请求头」「请求请求头 (0)」这样的病句
+  ['Inherited & Runtime Headers', '继承与运行时请求头'],
+  ['Request Headers', '请求头'],
+  ['Show Additional Headers (5)', '显示额外请求头 (5)'],
+  ['Hide Additional Headers', '隐藏额外请求头'],
+  // 继承头的来源提示带动态名称，逐词翻译会留下「打开请求头 in 集合 “Demo”」
+  ['Open headers in collection “Demo”', '打开集合“Demo”的请求头'],
+  ['Open headers in folder “Apis”', '打开文件夹“Apis”的请求头'],
+  ['Automatically added at runtime', '运行时自动添加'],
+  ['Automatically added at runtime. Required by HTTP, cannot be omitted', '运行时自动添加。HTTP 协议必需，不可省略'],
+  ['Unnamed', '未命名'],
+  ['Header name cannot contain spaces or newlines', '请求头名称不能包含空格或换行']
 ];
 
 let failed = 0;
