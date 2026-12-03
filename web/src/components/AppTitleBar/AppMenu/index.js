@@ -4,9 +4,9 @@ import styled from 'styled-components';
 import MenuDropdown from 'ui/MenuDropdown';
 import Modal from 'components/Modal';
 import Portal from 'components/Portal';
+import { useApp } from 'providers/App';
 import StyledWrapper from './StyledWrapper';
 
-const APP_VERSION = '0.2.0';
 const REPOSITORY_URL = 'https://github.com/mailbyms/bruno-rs';
 
 const AboutBody = styled.div`
@@ -30,6 +30,8 @@ const AppMenu = () => {
   const [openId, setOpenId] = useState(null);
   const [aboutOpen, setAboutOpen] = useState(false);
   const { ipcRenderer } = window;
+  // 版本号跟 web/package.json 走，避免发版时漏改
+  const { version } = useApp();
 
   const menus = useMemo(
     () => [
@@ -171,7 +173,7 @@ const AppMenu = () => {
             dataTestId="about-modal"
           >
             <AboutBody>
-              <div>版本：{APP_VERSION}</div>
+              <div>版本：{version}</div>
               <div>
                 Git 仓库：
                 <a
