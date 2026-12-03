@@ -678,3 +678,190 @@ async fn edgegrid_adds_eg1_authorization_header() {
         "{auth}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// 代理：HTTP 代理收到的是 absolute-form 请求行（`GET http://host/path HTTP/1.1`），
+// 所以直接把 mock server 当代理，用 path 就能判断请求有没有真的走代理。
+// ---------------------------------------------------------------------------
+
+fn proxy_options(url: &str, bypass: Option<&str>) -> bruno_core::RequestOptions {
+    bruno_core::RequestOptions {
+        proxy: Some(bruno_core::ProxyConfig {
+            url: url.to_string(),
+            bypass: bypass.map(|s| s.to_string()),
+            username: None,
+            password: None,
+        }),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn proxy_sends_absolute_form_request_line() {
+    let server = MockServer::start();
+    let target = server.url("/proxied");
+    let item = json!({
+        "name": "proxy",
+        "type": "http-request",
+        "request": { "method": "GET", "url": target, "headers": [], "body": { "mode": "none" } }
+    });
+    let mut req = input(item, &temp_dir("proxy").to_string_lossy());
+    req.options = Some(proxy_options(&format!("http://127.0.0.1:{}", server.port), None));
+    let response = execute_request(req).await.unwrap();
+    assert_eq!(response.status, 200, "errors={:?}", response.script_errors);
+    let seen = server.requests();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].path, target, "走代理时请求行必须是绝对地址");
+}
+
+#[tokio::test]
+async fn proxy_bypass_falls_back_to_direct_request() {
+    let server = MockServer::start();
+    let target = server.url("/direct");
+    let item = json!({
+        "name": "bypass",
+        "type": "http-request",
+        "request": { "method": "GET", "url": target, "headers": [], "body": { "mode": "none" } }
+    });
+    let mut req = input(item, &temp_dir("proxy-bypass").to_string_lossy());
+    // 代理地址故意填一个连不上的端口：bypass 生效时请求才能成功
+    req.options = Some(proxy_options("http://127.0.0.1:9", Some("127.0.0.1,localhost")));
+    let response = execute_request(req).await.unwrap();
+    assert_eq!(response.status, 200, "errors={:?}", response.script_errors);
+    assert_eq!(server.requests()[0].path, "/direct");
+}
+
+#[tokio::test]
+async fn proxy_failure_is_reported_clearly() {
+    let server = MockServer::start();
+    let item = json!({
+        "name": "dead-proxy",
+        "type": "http-request",
+        "request": { "method": "GET", "url": server.url("/x"), "headers": [], "body": { "mode": "none" } }
+    });
+    let mut req = input(item, &temp_dir("proxy-dead").to_string_lossy());
+    req.options = Some(proxy_options("http://127.0.0.1:9", None));
+    let response = execute_request(req).await.unwrap();
+    // 连不上代理时返回错误响应而不是 panic，错误信息里要能看出是代理
+    assert!(response.error.is_some(), "{:?}", response.status);
+    assert!(server.requests().is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// 自签 HTTPS：起一个 rustls 服务端（证书在 tests/fixtures/），验证
+//   1) 没有自定义 CA 时握手失败
+//   2) 自定义 CA + keep_default_ca=false 时成功
+//   3) verify_tls=false 时跳过校验也能成功
+// ---------------------------------------------------------------------------
+
+const TEST_CA_PEM: &str = include_str!("fixtures/ca.pem");
+const TEST_CERT_PEM: &str = include_str!("fixtures/server.pem");
+const TEST_KEY_PEM: &str = include_str!("fixtures/server.key");
+
+/// 从 PEM 里取出第一段 base64 内容并解码（仓库里没有 pem 解析库）
+fn pem_body(pem: &str, label: &str) -> Vec<u8> {
+    let begin = format!("-----BEGIN {label}-----");
+    let end = format!("-----END {label}-----");
+    let text = pem
+        .split_once(&begin)
+        .and_then(|(_, rest)| rest.split_once(&end))
+        .map(|(body, _)| body)
+        .unwrap_or("");
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    base64_decode(&compact).unwrap_or_default()
+}
+
+fn tls_server() -> u16 {
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    use std::sync::Once;
+
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        // 全进程只装一次默认 provider（ring）
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+
+    // 叶子证书必须由 CA 签发：自签的 CA 证书当叶子用会被 rustls 拒掉（CaUsedAsEndEntity）
+    let cert = CertificateDer::from(pem_body(TEST_CERT_PEM, "CERTIFICATE"));
+    let key = PrivateKeyDer::try_from(pem_body(TEST_KEY_PEM, "PRIVATE KEY")).expect("private key");
+    let config = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert], key)
+        .expect("server config");
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind tls");
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { continue };
+            let acceptor = acceptor.clone();
+            std::thread::spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+                rt.block_on(async move {
+                    stream.set_nonblocking(true).ok()?;
+                    let stream = tokio::net::TcpStream::from_std(stream).ok()?;
+                    let Ok(mut tls) = acceptor.accept(stream).await else { return None };
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    let mut buf = [0u8; 4096];
+                    let _ = tls.read(&mut buf).await;
+                    let body = r#"{"ok":true,"tls":true}"#;
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = tls.write_all(response.as_bytes()).await;
+                    let _ = tls.flush().await;
+                    Some(())
+                });
+            });
+        }
+    });
+    port
+}
+
+fn tls_item(url: &str) -> Value {
+    json!({
+        "name": "tls",
+        "type": "http-request",
+        "request": { "method": "GET", "url": url, "headers": [], "body": { "mode": "none" } }
+    })
+}
+
+#[tokio::test]
+async fn self_signed_https_needs_trust_or_skip() {
+    let port = tls_server();
+    let url = format!("https://127.0.0.1:{port}/secure");
+
+    // 1) 默认信任库不认识这张自签证书
+    let mut req = input(tls_item(&url), &temp_dir("tls-none").to_string_lossy());
+    req.options = Some(bruno_core::RequestOptions::default());
+    let response = execute_request(req).await.unwrap();
+    assert_eq!(response.status, 0, "应该有握手错误：{:?}", response.data);
+    let error = response.error.unwrap_or_default().to_lowercase();
+    assert!(
+        error.contains("certificate") || error.contains("tls") || error.contains("handshake"),
+        "错误信息要能看出是证书问题：{error}"
+    );
+
+    // 2) 自定义 CA，且不叠加内置根证书
+    let mut req = input(tls_item(&url), &temp_dir("tls-ca").to_string_lossy());
+    req.options = Some(bruno_core::RequestOptions {
+        ca_pem: Some(TEST_CA_PEM.to_string()),
+        keep_default_ca: Some(false),
+        ..Default::default()
+    });
+    let response = execute_request(req).await.unwrap();
+    assert_eq!(response.status, 200, "自定义 CA 应能验证通过：{:?}", response.error);
+    assert_eq!(response.data["tls"], true);
+
+    // 3) 直接跳过校验
+    let mut req = input(tls_item(&url), &temp_dir("tls-skip").to_string_lossy());
+    req.options = Some(bruno_core::RequestOptions {
+        verify_tls: Some(false),
+        ..Default::default()
+    });
+    let response = execute_request(req).await.unwrap();
+    assert_eq!(response.status, 200, "verify_tls=false 时不应校验：{:?}", response.error);
+}

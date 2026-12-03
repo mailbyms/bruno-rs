@@ -4,7 +4,7 @@ use crate::paths::{self, DataLayout};
 use bruno_core::cookies::CookieJar;
 use bruno_core::Collection;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
 
@@ -172,8 +172,11 @@ impl AppState {
         let _ = std::fs::write(&self.layout.cookies, jar.to_json());
     }
 
-    /// 请求级参数：把偏好设置翻译成 `RequestOptions` 的默认值
-    pub fn request_defaults(&self) -> bruno_core::RequestOptions {
+    /// 请求级参数：把偏好设置翻译成 `RequestOptions` 的默认值。
+    ///
+    /// `collection` 用来读集合级覆盖（`brunoConfig.proxy` / 客户端证书），
+    /// 传 `None` 表示只按全局偏好（例如 Runner 之外的一次性探测）。
+    pub fn request_defaults(&self, collection: Option<&serde_json::Value>) -> bruno_core::RequestOptions {
         let prefs = self.preferences.lock().unwrap();
         let request = prefs.get("request");
         let timeout = request
@@ -187,7 +190,10 @@ impl AppState {
         bruno_core::RequestOptions {
             timeout_ms: if timeout > 0 { Some(timeout) } else { None },
             verify_tls: Some(verify),
-            proxy: proxy_from_prefs(&prefs),
+            proxy: proxy_for(&prefs, collection),
+            ca_pem: custom_ca_pem(request),
+            keep_default_ca: keep_default_ca(request),
+            client_certs: client_certs(&prefs, collection),
             ..Default::default()
         }
     }
@@ -858,26 +864,235 @@ fn write_workspace_yaml(entry: &WorkspaceEntry) {
     }
 }
 
-fn proxy_from_prefs(prefs: &serde_json::Value) -> Option<String> {
-    let proxy = prefs.get("proxy")?;
-    // 两种形状：{ enabled, host, port, protocol } 或 { mode: 'manual' }
-    let enabled = proxy
+/// 全局自定义 CA：`request.customCaCertificate = { enabled, filePath }`
+fn custom_ca_pem(request: Option<&serde_json::Value>) -> Option<String> {
+    let ca = request?.get("customCaCertificate")?;
+    if ca.get("enabled").and_then(|v| v.as_bool()) != Some(true) {
+        return None;
+    }
+    let path = ca.get("filePath").and_then(|v| v.as_str()).map(str::trim)?;
+    if path.is_empty() {
+        return None;
+    }
+    // 读不出来就当没配：真正的握手失败会在请求结果里报出来，比这里直接失败更直观
+    std::fs::read_to_string(path).ok()
+}
+
+/// `request.keepDefaultCaCertificates = { enabled }`，缺省为 true
+fn keep_default_ca(request: Option<&serde_json::Value>) -> Option<bool> {
+    request?
+        .get("keepDefaultCaCertificates")?
         .get("enabled")
         .and_then(|v| v.as_bool())
-        .or_else(|| proxy.get("mode").and_then(|v| v.as_str()).map(|m| m == "manual"))?;
+        .map(Some)?
+}
+
+/// 客户端证书：全局 `request.clientCertificates.certs` + 集合级 `brunoConfig.clientCertificates`
+///
+/// 集合级同 domain 覆盖全局。只支持 `type: 'cert'`（PEM 证书 + 私钥），
+/// pfx/p12 需要额外解析，直接跳过而不是发一个半残的握手。
+fn client_certs(
+    prefs: &serde_json::Value,
+    collection: Option<&serde_json::Value>,
+) -> Vec<bruno_core::ClientCert> {
+    let mut out: Vec<bruno_core::ClientCert> = Vec::new();
+
+    let push_list = |list: Option<&serde_json::Value>, base: Option<&str>, out: &mut Vec<bruno_core::ClientCert>| {
+        let Some(entries) = cert_list(list) else { return };
+        for entry in entries {
+            let Some(cert) = read_cert_entry(entry, base) else { continue };
+            if let Some(slot) = out.iter_mut().find(|c| c.domain.eq_ignore_ascii_case(&cert.domain)) {
+                *slot = cert;
+            } else {
+                out.push(cert);
+            }
+        }
+    };
+
+    push_list(
+        prefs.pointer("/request/clientCertificates/certs"),
+        None,
+        &mut out,
+    );
+
+    if let Some(collection) = collection {
+        let config = collection
+            .pointer("/draft/brunoConfig")
+            .or_else(|| collection.get("brunoConfig"));
+        let base = collection.get("pathname").and_then(|v| v.as_str());
+        push_list(
+            config.and_then(|c| c.get("clientCertificates").and_then(|v| v.get("certs").or(Some(v)))),
+            base,
+            &mut out,
+        );
+    }
+    out
+}
+
+/// `clientCertificates` 可能是 `{ certs: [...] }` 也可能是裸数组
+fn cert_list(value: Option<&serde_json::Value>) -> Option<&Vec<serde_json::Value>> {
+    match value? {
+        serde_json::Value::Array(list) => Some(list),
+        object => object.get("certs")?.as_array(),
+    }
+}
+
+fn read_cert_entry(entry: &serde_json::Value, base: Option<&str>) -> Option<bruno_core::ClientCert> {
+    let kind = entry.get("type").and_then(|v| v.as_str()).unwrap_or("cert");
+    if kind != "cert" {
+        return None;
+    }
+    let domain = entry.get("domain").and_then(|v| v.as_str()).map(str::trim)?;
+    if domain.is_empty() {
+        return None;
+    }
+    let cert_pem = read_text_file(entry.get("certFilePath")?, base)?;
+    let key_pem = read_text_file(entry.get("keyFilePath")?, base)?;
+    Some(bruno_core::ClientCert {
+        domain: domain.to_string(),
+        cert_pem,
+        key_pem,
+    })
+}
+
+/// 证书路径可能是相对集合目录的（原版把集合内的证书存成相对路径）
+fn read_text_file(value: &serde_json::Value, base: Option<&str>) -> Option<String> {
+    let raw = value.as_str().map(str::trim).filter(|s| !s.is_empty())?;
+    let path = Path::new(raw);
+    let full = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        base.map(|b| Path::new(b).join(path)).unwrap_or_else(|| path.to_path_buf())
+    };
+    std::fs::read_to_string(full).ok()
+}
+
+/// 集合级代理的三种意图：用这份配置 / 显式关掉 / 继承全局
+///
+/// 集合级的 `brunoConfig.proxy` 是 `{ disabled, inherit, config }`：
+/// `disabled` → Off（该集合不走代理，也不回落全局）、`inherit` → 走全局偏好、
+/// 否则用 `config`。全局偏好又有两种形状（新面板 / 老 `{enabled}`），见 `global_proxy`。
+enum ProxyChoice {
+    Use(bruno_core::ProxyConfig),
+    Off,
+    Inherit,
+}
+
+fn proxy_for(
+    prefs: &serde_json::Value,
+    collection: Option<&serde_json::Value>,
+) -> Option<bruno_core::ProxyConfig> {
+    // 集合级优先：`disabled`（Off）/ `inherit`（Inherit）/ 自己那份配置
+    if let Some(choice) = collection.and_then(collection_proxy_choice) {
+        match choice {
+            ProxyChoice::Use(config) => return Some(config),
+            ProxyChoice::Off => return None,
+            ProxyChoice::Inherit => {}
+        }
+    }
+    global_proxy(prefs)
+}
+
+/// 集合级 `brunoConfig.proxy`：`{ disabled, inherit, config }`，三者组合决定走哪条路
+fn collection_proxy_choice(collection: &serde_json::Value) -> Option<ProxyChoice> {
+    // 集合设置先落 draft.brunoConfig，未保存时以草稿为准
+    let config = collection
+        .pointer("/draft/brunoConfig")
+        .or_else(|| collection.get("brunoConfig"))?;
+    let proxy = config.get("proxy")?;
+    if proxy.get("disabled").and_then(|v| v.as_bool()) == Some(true) {
+        return Some(ProxyChoice::Off);
+    }
+    if proxy.get("inherit").and_then(|v| v.as_bool()).unwrap_or(true) {
+        return Some(ProxyChoice::Inherit);
+    }
+    let inner = proxy.get("config")?;
+    // 选了 Custom 但没填 hostname：当作继承，避免把请求打到空地址
+    match build_proxy_config(proxy, inner) {
+        Some(config) => Some(ProxyChoice::Use(config)),
+        None => Some(ProxyChoice::Inherit),
+    }
+}
+
+fn global_proxy(prefs: &serde_json::Value) -> Option<bruno_core::ProxyConfig> {
+    let proxy = prefs.get("proxy")?;
+
+    // 新形状优先：老版本存下的 `{enabled}` 会残留在同一份文件里
+    // （save_preferences 是深合并），有 source/disabled 就按新形状解释
+    if proxy.get("source").is_some() || proxy.get("disabled").is_some() {
+        if proxy.get("disabled").and_then(|v| v.as_bool()) == Some(true) {
+            return None;
+        }
+        return match proxy.get("source").and_then(|v| v.as_str()).unwrap_or("manual") {
+            "manual" => build_proxy_config(proxy.get("config")?, proxy.get("config")?),
+            // inherit = 系统代理，reqwest 默认会读 HTTP(S)_PROXY 环境变量；pac 不支持
+            _ => None,
+        };
+    }
+
+    // 老形状 `{ enabled, protocol, host, port }`
+    let enabled = proxy.get("enabled").and_then(|v| v.as_bool())?;
     if !enabled {
         return None;
     }
-    if let Some(url) = proxy.get("url").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
-        return Some(url.to_string());
-    }
-    let host = proxy.get("host").and_then(|v| v.as_str())?;
-    let port = proxy.get("port").and_then(|v| v.as_u64()).unwrap_or(8080);
-    let protocol = proxy
+    build_proxy_config(proxy, proxy)
+}
+
+/// `outer` 只用来读 bypass（集合级放在 config 里，也有顶层写的），`inner` 是 host/port/auth
+fn build_proxy_config(
+    outer: &serde_json::Value,
+    inner: &serde_json::Value,
+) -> Option<bruno_core::ProxyConfig> {
+    // 老形状的 hostname 叫 host
+    let host = inner
+        .get("hostname")
+        .or_else(|| inner.get("host"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let protocol = inner
         .get("protocol")
         .and_then(|v| v.as_str())
         .unwrap_or("http");
-    Some(format!("{protocol}://{host}:{port}"))
+    // 端口可能是数字、字符串或空
+    let port = inner
+        .get("port")
+        .and_then(|v| match v {
+            serde_json::Value::Number(n) => n.as_u64(),
+            serde_json::Value::String(s) => s.trim().parse::<u64>().ok(),
+            _ => None,
+        })
+        .filter(|p| *p > 0 && *p <= 65535);
+    let url = match port {
+        Some(port) => format!("{protocol}://{host}:{port}"),
+        None => format!("{protocol}://{host}"),
+    };
+    let bypass = inner
+        .get("bypassProxy")
+        .or_else(|| outer.get("bypassProxy"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let auth = inner.get("auth");
+    let auth_enabled = auth
+        .and_then(|a| a.get("disabled"))
+        .and_then(|v| v.as_bool())
+        .map(|disabled| !disabled)
+        .unwrap_or(false);
+    let (username, password) = if auth_enabled {
+        (
+            auth.and_then(|a| a.get("username"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string()),
+            auth.and_then(|a| a.get("password"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string()),
+        )
+    } else {
+        (None, None)
+    };
+    Some(bruno_core::ProxyConfig { url, bypass, username, password })
 }
 
 /// 前端 `app.js` 的 initialPreferences 快照。
@@ -917,7 +1132,20 @@ pub fn default_preferences() -> serde_json::Value {
                 "customRedactedVariables": []
             }
         },
-        "proxy": { "enabled": false, "protocol": "http", "host": "", "port": 8080 },
+        // 形状必须与前端 Preferences/ProxySettings 的 formik 初值一致：
+        // { disabled, source: manual|pac|inherit, pac:{source}, config:{...} }
+        "proxy": {
+            "disabled": true,
+            "source": "manual",
+            "pac": { "source": "" },
+            "config": {
+                "protocol": "http",
+                "hostname": "",
+                "port": 8080,
+                "auth": { "disabled": true, "username": "", "password": "" },
+                "bypassProxy": ""
+            }
+        },
         "display": { "theme": "dark" }
     })
 }
@@ -956,4 +1184,140 @@ fn chrono_stamp() -> String {    use std::time::{SystemTime, UNIX_EPOCH};
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs().to_string())
         .unwrap_or_else(|_| "0".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn proxy_prefs_new_shape_manual() {
+        let prefs = json!({
+            "proxy": {
+                "disabled": false,
+                "source": "manual",
+                "config": {
+                    "protocol": "http",
+                    "hostname": "127.0.0.1",
+                    "port": 7890,
+                    "auth": { "disabled": false, "username": "u", "password": "p" },
+                    "bypassProxy": "localhost, .corp.example"
+                }
+            }
+        });
+        let config = proxy_for(&prefs, None).expect("manual 代理应生效");
+        assert_eq!(config.url, "http://127.0.0.1:7890");
+        assert_eq!(config.bypass.as_deref(), Some("localhost, .corp.example"));
+        assert_eq!(config.username.as_deref(), Some("u"));
+        assert_eq!(config.password.as_deref(), Some("p"));
+    }
+
+    #[test]
+    fn proxy_prefs_off_and_inherit() {
+        let off = json!({ "proxy": { "disabled": true, "source": "manual" } });
+        assert!(proxy_for(&off, None).is_none());
+        // inherit 交给 reqwest 读环境变量；pac 不支持
+        let inherit = json!({ "proxy": { "disabled": false, "source": "inherit" } });
+        assert!(proxy_for(&inherit, None).is_none());
+        let pac = json!({ "proxy": { "disabled": false, "source": "pac" } });
+        assert!(proxy_for(&pac, None).is_none());
+    }
+
+    #[test]
+    fn proxy_prefs_legacy_shape() {
+        let prefs = json!({ "proxy": { "enabled": true, "protocol": "socks5", "host": "10.0.0.1", "port": 1080 } });
+        let config = proxy_for(&prefs, None).expect("老形状仍要能用");
+        assert_eq!(config.url, "socks5://10.0.0.1:1080");
+    }
+
+    #[test]
+    fn proxy_collection_override_wins_unless_inherit() {
+        let prefs = json!({
+            "proxy": { "disabled": false, "source": "manual",
+                "config": { "protocol": "http", "hostname": "global.proxy", "port": 8080 } }
+        });
+        let inherit = json!({ "brunoConfig": { "proxy": { "inherit": true } } });
+        assert_eq!(proxy_for(&prefs, Some(&inherit)).unwrap().url, "http://global.proxy:8080");
+
+        let override_cfg = json!({ "brunoConfig": { "proxy": {
+            "inherit": false,
+            "config": { "protocol": "http", "hostname": "coll.proxy", "port": "9000",
+                        "auth": { "username": "", "password": "" }, "bypassProxy": "127.0.0.1" }
+        } } });
+        let config = proxy_for(&prefs, Some(&override_cfg)).expect("集合级代理应覆盖全局");
+        assert_eq!(config.url, "http://coll.proxy:9000");
+        assert_eq!(config.bypass.as_deref(), Some("127.0.0.1"));
+
+        // 草稿优先于已保存的配置
+        let draft = json!({
+            "brunoConfig": { "proxy": { "inherit": false,
+                "config": { "hostname": "saved.proxy", "port": 1111 } } },
+            "draft": { "brunoConfig": { "proxy": { "inherit": false,
+                "config": { "hostname": "draft.proxy", "port": 2222 } } } }
+        });
+        assert_eq!(proxy_for(&prefs, Some(&draft)).unwrap().url, "http://draft.proxy:2222");
+    }
+
+    #[test]
+    fn proxy_collection_off_does_not_fall_back_to_global() {
+        let prefs = json!({
+            "proxy": { "disabled": false, "source": "manual",
+                "config": { "protocol": "http", "hostname": "global.proxy", "port": 8080 } }
+        });
+        let off = json!({ "brunoConfig": { "proxy": { "disabled": true, "inherit": false } } });
+        assert!(proxy_for(&prefs, Some(&off)).is_none(), "集合选 Off 时不能打全局代理");
+
+        // 选了 Custom 但没填地址：当作继承，不要生成空地址
+        let empty = json!({ "brunoConfig": { "proxy": { "inherit": false, "config": { "hostname": "", "port": 0 } } } });
+        assert_eq!(proxy_for(&prefs, Some(&empty)).unwrap().url, "http://global.proxy:8080");
+    }
+
+    #[test]
+    fn client_certs_merge_global_and_collection() {
+        let dir = std::env::temp_dir().join("brs-state-certs");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("g.pem"), "GLOBAL-CERT").unwrap();
+        std::fs::write(dir.join("g.key"), "GLOBAL-KEY").unwrap();
+        std::fs::write(dir.join("c.pem"), "COLL-CERT").unwrap();
+        std::fs::write(dir.join("c.key"), "COLL-KEY").unwrap();
+
+        let prefs = json!({ "request": { "clientCertificates": { "certs": [
+            { "domain": "api.example.com", "type": "cert",
+              "certFilePath": dir.join("g.pem").to_string_lossy(), "keyFilePath": dir.join("g.key").to_string_lossy() },
+            { "domain": "pfx.example.com", "type": "pfx", "pfxFilePath": "x.p12" }
+        ] } } });
+        // 集合级用相对路径 + 同 domain 覆盖
+        let collection = json!({
+            "pathname": dir.to_string_lossy().replace('\\', "/"),
+            "brunoConfig": { "clientCertificates": { "enabled": true, "certs": [
+                { "domain": "API.example.com", "type": "cert", "certFilePath": "c.pem", "keyFilePath": "c.key" }
+            ] } }
+        });
+        let certs = client_certs(&prefs, Some(&collection));
+        assert_eq!(certs.len(), 1, "pfx 应被跳过：{certs:?}");
+        assert_eq!(certs[0].cert_pem, "COLL-CERT");
+        assert_eq!(certs[0].key_pem, "COLL-KEY");
+    }
+
+    #[test]
+    fn custom_ca_and_keep_default_round_trip() {
+        let dir = std::env::temp_dir().join("brs-state-ca");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ca = dir.join("ca.pem");
+        std::fs::write(&ca, "CA-PEM").unwrap();
+
+        let request = json!({
+            "customCaCertificate": { "enabled": true, "filePath": ca.to_string_lossy() },
+            "keepDefaultCaCertificates": { "enabled": false }
+        });
+        assert_eq!(custom_ca_pem(Some(&request)).as_deref(), Some("CA-PEM"));
+        assert_eq!(keep_default_ca(Some(&request)), Some(false));
+
+        let off = json!({ "customCaCertificate": { "enabled": false, "filePath": ca.to_string_lossy() } });
+        assert!(custom_ca_pem(Some(&off)).is_none());
+        assert!(keep_default_ca(Some(&json!({}))).is_none());
+    }
 }

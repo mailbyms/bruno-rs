@@ -40,13 +40,17 @@ pub struct RequestOptions {
     pub max_redirects: Option<u32>,
     #[serde(default)]
     pub verify_tls: Option<bool>,
-    /// proxy URL，如 http://127.0.0.1:7890
+    /// 代理：全局偏好或集合级覆盖，命令层解析好再传进来
     #[serde(default)]
-    pub proxy: Option<String>,
+    pub proxy: Option<ProxyConfig>,
     #[serde(default)]
-    pub client_cert_pem: Option<String>,
+    pub ca_pem: Option<String>,
+    /// false = 只信 `ca_pem` 里的自签根，不叠加系统内置根
     #[serde(default)]
-    pub client_key_pem: Option<String>,
+    pub keep_default_ca: Option<bool>,
+    /// 客户端证书（mTLS）：按最终 URL 的 host 匹配后挂上
+    #[serde(default)]
+    pub client_certs: Vec<ClientCert>,
     /// 由 cookie jar 生成的 Cookie 头
     #[serde(default)]
     pub cookie_header: Option<String>,
@@ -58,6 +62,49 @@ pub struct RequestOptions {
     /// 内核在 auth 配置没有 accessToken 时用它，避免在核心层开授权窗口。
     #[serde(default)]
     pub oauth2_token: Option<String>,
+}
+
+/// 代理配置。`url` 形如 `http://127.0.0.1:7890`（也接受 socks5h://）。
+///
+/// `bypass` 是原版「Proxy bypass」输入框的原文：逗号 / 分号 / 空格分隔，
+/// 支持 `*` 通配与 `.example.com` 后缀写法，交给 reqwest 的 `NoProxy` 解析。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyConfig {
+    pub url: String,
+    #[serde(default)]
+    pub bypass: Option<String>,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub password: Option<String>,
+}
+
+/// 客户端证书条目（mTLS）。`domain` 支持精确 host、`.suffix` 与 `*.suffix` 三种写法。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientCert {
+    pub domain: String,
+    pub cert_pem: String,
+    pub key_pem: String,
+}
+
+/// 判断证书条目的 domain 是否命中 host
+pub fn domain_matches(domain: &str, host: &str) -> bool {
+    let domain = domain.trim().to_ascii_lowercase();
+    let host = host.trim().to_ascii_lowercase();
+    if domain.is_empty() || host.is_empty() {
+        return false;
+    }
+    if domain == host {
+        return true;
+    }
+    let suffix = domain.strip_prefix("*").unwrap_or(&domain);
+    if let Some(rest) = suffix.strip_prefix('.') {
+        // `.example.com` 与 `*.example.com` 都表示「example.com 的子域」
+        return host.ends_with(&format!(".{rest}")) || host == rest;
+    }
+    false
 }
 
 /// `Arc<dyn Fn>` 的 Debug 包装，让 `RequestOptions` 仍可 derive Debug
@@ -690,7 +737,7 @@ pub async fn execute_request(mut input: SendRequestInput) -> anyhow::Result<Exec
     let mut digest_auth: Option<(String, String)> = None;
     // NTLM 需要 401 挑战后二次发送，凭据先存下来
     let mut ntlm_auth: Option<(String, String, String)> = None;
-    let client = build_client(&item, input.options.as_ref())?;
+    let client = build_client(&item, input.options.as_ref(), &url)?;
 
     if let Some(Auth::Typed(auth)) = &http.auth {
         match auth {
@@ -1146,6 +1193,7 @@ fn error_response(started: &Instant, error: String) -> ExecutedResponse {
 fn build_client(
     item: &serde_json::Value,
     options: Option<&RequestOptions>,
+    url: &str,
 ) -> anyhow::Result<reqwest::Client> {
     let opts = options.cloned().unwrap_or_default();
     let setting_timeout = item
@@ -1179,14 +1227,52 @@ fn build_client(
     if !verify {
         builder = builder.danger_accept_invalid_certs(true);
     }
-    if let Some(proxy) = opts.proxy.as_deref().filter(|p| !p.trim().is_empty()) {
-        builder = builder.proxy(reqwest::Proxy::all(proxy.trim())?);
+    // 自定义 CA：keep_default_ca=false 时只信这份证书（内网自签场景）
+    if let Some(keep) = opts.keep_default_ca {
+        builder = builder.tls_built_in_root_certs(keep);
     }
-    if let (Some(cert), Some(key)) = (opts.client_cert_pem.as_deref(), opts.client_key_pem.as_deref()) {
-        let pem = format!("{cert}\n{key}");
-        if let Ok(identity) = reqwest::Identity::from_pem(pem.as_bytes()) {
-            builder = builder.identity(identity);
+    if let Some(pem) = opts.ca_pem.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        match reqwest::Certificate::from_pem_bundle(pem.as_bytes()) {
+            Ok(certs) if !certs.is_empty() => {
+                for cert in certs {
+                    builder = builder.add_root_certificate(cert);
+                }
+            }
+            Ok(_) => {}
+            Err(e) => {
+                return Err(anyhow::anyhow!("自定义 CA 证书解析失败（需要 PEM 格式）：{e}"));
+            }
         }
+    }
+    // 客户端证书：按最终 URL 的 host 选一条
+    if let Some(host) = url::Url::parse(url).ok().and_then(|u| u.host_str().map(|h| h.to_string())) {
+        if let Some(cert) = opts.client_certs.iter().find(|c| domain_matches(&c.domain, &host)) {
+            let pem = format!("{}\n{}", cert.cert_pem.trim(), cert.key_pem.trim());
+            match reqwest::Identity::from_pem(pem.as_bytes()) {
+                Ok(identity) => builder = builder.identity(identity),
+                Err(e) => {
+                    return Err(anyhow::anyhow!(
+                        "客户端证书解析失败（`{}`，需要 PEM 证书+私钥）：{e}",
+                        cert.domain
+                    ))
+                }
+            }
+        }
+    }
+    if let Some(proxy) = opts.proxy.as_ref().filter(|p| !p.url.trim().is_empty()) {
+        let mut p = reqwest::Proxy::all(proxy.url.trim())
+            .map_err(|e| anyhow::anyhow!("代理地址无效 `{}`：{e}", proxy.url.trim()))?;
+        if let Some(bypass) = proxy.bypass.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            p = p.no_proxy(reqwest::NoProxy::from_string(bypass));
+        }
+        let (user, pass) = (
+            proxy.username.as_deref().unwrap_or(""),
+            proxy.password.as_deref().unwrap_or(""),
+        );
+        if !user.is_empty() {
+            p = p.basic_auth(user, pass);
+        }
+        builder = builder.proxy(p);
     }
     builder.build().map_err(|e| anyhow::anyhow!(e))
 }
@@ -1865,6 +1951,19 @@ pub async fn fetch_oauth2_token_response(cfg: &serde_json::Value) -> anyhow::Res
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn client_cert_domain_matching() {
+        assert!(domain_matches("api.example.com", "api.example.com"));
+        assert!(domain_matches("API.Example.COM", "api.example.com"));
+        assert!(domain_matches("*.example.com", "api.example.com"));
+        assert!(domain_matches("*.example.com", "example.com"));
+        assert!(domain_matches(".example.com", "deep.api.example.com"));
+        assert!(!domain_matches("api.example.com", "other.example.com"));
+        // 后缀不能跨域拼接
+        assert!(!domain_matches(".example.com", "notexample.com"));
+        assert!(!domain_matches("", "api.example.com"));
+    }
 
     #[test]
     fn collect_vars_merges_global_environment_with_correct_priority() {

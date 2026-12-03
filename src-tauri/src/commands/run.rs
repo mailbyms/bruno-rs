@@ -10,12 +10,15 @@ use serde_json::Value as J;
 use std::sync::atomic::Ordering;
 use tauri::{Emitter, Manager, State};
 
-/// 请求级参数：偏好默认值 + cookie hook。
+/// 请求级参数：偏好默认值 + 集合级覆盖 + cookie hook。
 ///
 /// Cookie 走 hook 而不是预填 `cookie_header`：真实 host 要插值之后才知道，
 /// Runner 一次跑多个请求时每个 host 都不同。
-pub fn options_for(state: &State<'_, AppState>, _item: &J) -> bruno_core::RequestOptions {
-    let mut options = state.request_defaults();
+pub fn options_for(
+    state: &State<'_, AppState>,
+    collection: Option<&J>,
+) -> bruno_core::RequestOptions {
+    let mut options = state.request_defaults(collection);
     let jar = state.cookies.clone();
     options.cookie_hook = CookieHook(Some(std::sync::Arc::new(move |url: &str| {
         let mut guard = jar.lock().unwrap();
@@ -74,7 +77,7 @@ pub async fn run_collection_folder(
         selected_uids: uid_list,
         cancel_token: Some(cancel_watch),
         // 与单请求同一套偏好/代理/cookie 行为
-        defaults: Some(options_for(&state, &J::Null)),
+        defaults: Some(options_for(&state, Some(&collection))),
     };
 
     // 外部取消：轮询 state.runner_cancel，转成核心的 atomic 标志

@@ -166,7 +166,8 @@ fn collection_tree_payload(collection: &Collection, pathname: &str) -> serde_jso
         "collectionUid": collection.uid,
         "tree": {
             "pathname": pathname,
-            "brunoConfig": null,
+            // 前端 collectionLoadedFromTree 会用它覆盖 collection.brunoConfig
+            "brunoConfig": collection_config(collection),
             "root": {
                 "request": bruno_core::collection::normalize_defaults(&collection.root.request),
                 "docs": collection.root.docs.clone().unwrap_or(json!(null)),
@@ -180,13 +181,22 @@ fn collection_tree_payload(collection: &Collection, pathname: &str) -> serde_jso
 }
 
 /// 集合 → main:collection-opened 的 brunoConfig
+///
+/// 必须带上磁盘里 `extensions.bruno` 的内容（proxy / clientCertificates / protobuf / ignore），
+/// 否则集合设置面板打开就是空的，改完保存也无从比较。
 fn collection_config(collection: &Collection) -> serde_json::Value {
-    json!({
-        "name": collection.name,
-        "opencollection": collection.root.version,
-        "type": "collection",
-        "ignore": [],
-    })
+    let mut config = if collection.config.is_object() {
+        collection.config.clone()
+    } else {
+        json!({})
+    };
+    config["name"] = json!(collection.name);
+    config["opencollection"] = json!(collection.root.version);
+    config["type"] = json!("collection");
+    if !config.get("ignore").map(|v| v.is_array()).unwrap_or(false) {
+        config["ignore"] = json!([]);
+    }
+    config
 }
 
 /// 打开集合：挂载 + 回推 main:collection-opened + 树事件
@@ -378,7 +388,7 @@ pub async fn send_http_request(
     let merged_collection = bruno_core::runner::merge_draft(&input.collection);
     let token = oauth2::resolve_token_for_request(&app, &state, &merged_item, &merged_collection).await;
     if input.options.is_none() {
-        input.options = Some(run::options_for(&state, &input.item));
+        input.options = Some(run::options_for(&state, Some(&merged_collection)));
     }
     if let Some(token) = token {
         if let Some(options) = input.options.as_mut() {

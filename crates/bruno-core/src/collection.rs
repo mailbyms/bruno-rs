@@ -16,6 +16,10 @@ pub struct Collection {
     pub name: String,
     pub pathname: PathBuf,
     pub root: OpenCollection,
+    /// 磁盘 `extensions.bruno` 里的集合级配置（proxy / clientCertificates / protobuf /
+    /// ignore ...），对应前端的 `collection.brunoConfig`。
+    /// 存在 `extensions` 下是为了不污染 OpenCollection 规范字段。
+    pub config: serde_json::Value,
     pub tree: Vec<TreeNode>,
     pub environments: Vec<(String, Environment)>,
     /// pathname -> 请求条目（内存索引，加载时一次扫描）
@@ -46,6 +50,20 @@ pub fn load_collection(path: &Path) -> Result<Collection, String> {
         .name
         .clone()
         .unwrap_or_else(|| "Untitled Collection".into());
+
+    // 集合级配置：`extensions.bruno`（本轮之前保存的集合没有这一段，得到空对象即可）
+    let mut config = root
+        .extensions
+        .get("bruno")
+        .filter(|v| v.is_object())
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+    config["name"] = serde_json::json!(name);
+    config["opencollection"] =
+        serde_json::json!(if root.version.is_empty() { "1.0.0" } else { root.version.as_str() });
+    if let Some(version) = root.info.version.as_deref().filter(|v| !v.is_empty()) {
+        config["version"] = serde_json::json!(version);
+    }
 
     let mut requests = HashMap::new();
     let mut environments = Vec::new();
@@ -92,6 +110,7 @@ pub fn load_collection(path: &Path) -> Result<Collection, String> {
         name,
         pathname: path.to_path_buf(),
         root,
+        config,
         tree,
         environments,
         requests,

@@ -43,3 +43,7 @@ tonic = { version = "0.14", default-features = false, features = ["channel", "co
 [dev-dependencies]
 # WS 端到端测试要用真实监听端口
 tokio = { workspace = true, features = ["net"] }
+# HTTPS 自签证书测试需要自己起一个 TLS 服务端（与 reqwest 共用 ring provider）
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+rustls-pki-types = "1"

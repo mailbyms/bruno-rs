@@ -27,7 +27,7 @@ pub use import::import_collection;
 pub use persist::{disk_auth_to_ui, request_yaml, save_request_file};
 pub use postman::postman_to_bruno;
 pub use runner::{
-    execute_request, fetch_oauth2_token_response, oauth2_token_json, ExecutedResponse,
-    RequestOptions, SendRequestInput,
+    execute_request, fetch_oauth2_token_response, oauth2_token_json, ClientCert, ExecutedResponse,
+    ProxyConfig, RequestOptions, SendRequestInput,
 };
 pub use runner_batch::{run_folder, RunOptions};

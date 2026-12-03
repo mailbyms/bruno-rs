@@ -347,6 +347,9 @@ pub struct Runtime {
 pub struct Info {
     #[serde(default)]
     pub name: Option<String>,
+    /// 集合版本（原版 bruno.json 的 `version` 字段），与顶层 `opencollection` 不是一回事
+    #[serde(default)]
+    pub version: Option<String>,
     #[serde(default)]
     pub r#type: Option<String>,
     #[serde(default)]

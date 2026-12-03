@@ -135,6 +135,33 @@ fn take_map(root: &mut Map, name: &str) -> Map {
     }
 }
 
+/// serde_json 值 → serde_yml 值。集合级配置（brunoConfig）是以 JSON 在内存里流转的，
+/// 落盘时要转成 YAML 节点。`null` 直接丢弃（调用方负责跳过），避免写出 `key: ~`。
+pub fn json_to_yaml(value: &J) -> Y {
+    match value {
+        J::Null => Y::Null,
+        J::Bool(b) => Y::Bool(*b),
+        J::Number(n) => match (n.as_i64(), n.as_u64(), n.as_f64()) {
+            (Some(i), _, _) => Y::Number(i.into()),
+            (_, Some(u), _) => Y::Number(u.into()),
+            (_, _, Some(f)) => Y::Number(serde_yml::Number::from(f)),
+            _ => Y::Null,
+        },
+        J::String(s) => Y::String(s.clone()),
+        J::Array(items) => Y::Sequence(items.iter().map(json_to_yaml).collect()),
+        J::Object(map) => {
+            let mut out = Map::new();
+            for (k, v) in map {
+                if v.is_null() {
+                    continue;
+                }
+                out.insert(key(k), json_to_yaml(v));
+            }
+            Y::Mapping(out)
+        }
+    }
+}
+
 // ============================================================================
 // 前端 request 结构 → YAML 片段
 // ============================================================================
@@ -598,6 +625,21 @@ pub fn save_collection_root(pathname: &str, root: &J, bruno_config: Option<&J>) 
                 set_str(&mut info, "version", version);
             }
         }
+        // 集合级配置整段落进 extensions.bruno：proxy / clientCertificates / protobuf /
+        // ignore ... 原来是静默丢弃的，导致集合设置面板存了但重开就没了。
+        // `name` / `opencollection` / `version` 由 info 与顶层键权威给出，不重复存。
+        if let Some(object) = config.as_object() {
+            let mut extensions = take_map(map, "extensions");
+            let mut bruno = Map::new();
+            for (k, v) in object {
+                if matches!(k.as_str(), "name" | "version" | "opencollection") || v.is_null() {
+                    continue;
+                }
+                bruno.insert(key(k), json_to_yaml(v));
+            }
+            extensions.insert(key("bruno"), Y::Mapping(bruno));
+            map.insert(key("extensions"), Y::Mapping(extensions));
+        }
     }
     if !info.is_empty() {
         map.insert(key("info"), Y::Mapping(info));
@@ -897,6 +939,43 @@ mod tests {
         assert!(raw.contains("X-Test"));
         assert!(raw.contains("type: bearer"), "{raw}");
         assert!(raw.contains("tests"), "{raw}");
+    }
+
+    #[test]
+    fn collection_root_persists_bruno_config_under_extensions() {
+        let dir = tmp("collection-config");
+        std::fs::write(
+            dir.join(ROOT_FILE),
+            "opencollection: 1.0.0\ninfo:\n  name: Demo\nextensions:\n  other: keep\n",
+        )
+        .unwrap();
+        let config = json!({
+            "name": "Demo",
+            "version": "2",
+            "opencollection": "1.0.0",
+            "type": "collection",
+            "ignore": ["node_modules"],
+            "proxy": { "inherit": false, "config": { "hostname": "127.0.0.1", "port": 7890 } },
+            "clientCertificates": { "certs": [{ "domain": "example.com", "certFilePath": "a.pem" }] }
+        });
+        save_collection_root(&to_slash(&dir), &json!({}), Some(&config)).unwrap();
+
+        let raw = std::fs::read_to_string(dir.join(ROOT_FILE)).unwrap();
+        // name / version 归 info，不重复写进 extensions.bruno
+        assert!(raw.contains("name: Demo"), "{raw}");
+        assert!(raw.contains("hostname: '127.0.0.1'") || raw.contains("hostname: 127.0.0.1"), "{raw}");
+        assert!(raw.contains("a.pem"), "{raw}");
+        assert!(raw.contains("other: keep"), "其它 vendor 段必须保留：{raw}");
+        // name / version / opencollection 不重复写进 extensions.bruno 段
+        let bruno_section = raw.split("bruno:").nth(1).unwrap_or("");
+        assert!(!bruno_section.contains("opencollection:"), "{raw}");
+
+        // 回读：load_collection 应从 extensions.bruno 还原出 config
+        let collection = crate::load_collection(&dir).unwrap();
+        assert_eq!(collection.config["proxy"]["config"]["port"], 7890);
+        assert_eq!(collection.config["ignore"][0], "node_modules");
+        assert_eq!(collection.config["version"], "2");
+        assert_eq!(collection.config["name"], "Demo");
     }
 }
 
