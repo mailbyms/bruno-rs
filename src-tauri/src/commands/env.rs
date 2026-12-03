@@ -184,24 +184,58 @@ pub async fn export_workspace(
     state: State<'_, AppState>,
     workspace_path: Option<String>,
     workspace_name: String,
+    target_path: Option<String>,
 ) -> Result<J, String> {
     use tauri_plugin_dialog::DialogExt;
     let base = resolve_workspace_path(&state, workspace_path);
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    let default_name = format!("{}.zip", ops::sanitize_file_name(&workspace_name));
-    app.dialog()
-        .file()
-        .set_file_name(&default_name)
-        .add_filter("Zip", &["zip"])
-        .save_file(move |path| {
-            let _ = tx.send(path.map(|p| p.into_path().map(|x| x.to_string_lossy().to_string()).unwrap_or_default()));
-        });
-    let target = rx.await.map_err(|e| e.to_string())?;
-    let Some(target) = target else {
-        return Ok(json!({ "success": false, "cancelled": true }));
+    let target = match target_path.filter(|p| !p.is_empty()) {
+        // 回归脚本用：跳过系统保存对话框
+        Some(path) => path,
+        None => {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let default_name = format!("{}.zip", ops::sanitize_file_name(&workspace_name));
+            app.dialog()
+                .file()
+                .set_file_name(&default_name)
+                .add_filter("Zip", &["zip"])
+                .save_file(move |path| {
+                    let _ = tx.send(path.map(|p| p.into_path().map(|x| x.to_string_lossy().to_string()).unwrap_or_default()));
+                });
+            let picked = rx.await.map_err(|e| e.to_string())?;
+            let Some(picked) = picked else {
+                return Ok(json!({ "success": false, "cancelled": true }));
+            };
+            picked
+        }
     };
-    ops::export_zip(&ops::to_path(&base), &ops::to_path(&target))?;
-    Ok(json!({ "success": true, "path": target }))
+
+    // 登记在工作区目录之外的集合要单独挂进来，否则导出的 zip 里只有 workspace.yml
+    let base_path = ops::to_path(&base);
+    let extras: Vec<(String, std::path::PathBuf)> = {
+        let settings = state.settings.lock().unwrap();
+        settings
+            .workspace_collections
+            .iter()
+            .filter_map(|entry| {
+                let dir = ops::to_path(&entry.path);
+                if !dir.is_dir() || dir.starts_with(&base_path) {
+                    return None;
+                }
+                let name = if entry.name.trim().is_empty() {
+                    dir.file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("collection")
+                        .to_string()
+                } else {
+                    entry.name.clone()
+                };
+                Some((format!("collections/{}", ops::sanitize_file_name(&name)), dir))
+            })
+            .collect()
+    };
+
+    ops::export_zip_with_extras(&base_path, &ops::to_path(&target), &extras)?;
+    Ok(json!({ "success": true, "path": target, "externalCollections": extras.len() }))
 }
 
 // ============================================================================

@@ -820,35 +820,58 @@ fn common_prefix_dir(names: &[String]) -> String {
 
 /// 把目录打成 zip（保留相对路径，跳过 .git / node_modules）
 pub fn export_zip(src_dir: &Path, zip_path: &Path) -> Result<(), String> {
+    export_zip_with_extras(src_dir, zip_path, &[])
+}
+
+/// 导出 zip：`src_dir` 原样铺在根部，`extras` 里的目录挂到指定前缀下。
+///
+/// 工作区导出要用它：集合有可能登记在**工作区目录之外**（用户从别处打开再归入工作区），
+/// 只按目录扫会漏掉这些集合的内容，导出的 zip 里只剩 `workspace.yml`。
+pub fn export_zip_with_extras(
+    src_dir: &Path,
+    zip_path: &Path,
+    extras: &[(String, PathBuf)],
+) -> Result<(), String> {
     use zip::write::SimpleFileOptions;
     let file = std::fs::File::create(zip_path).map_err(|e| format!("创建 zip 失败：{e}"))?;
     let mut writer = zip::ZipWriter::new(file);
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-    let mut stack = vec![src_dir.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let entries = match std::fs::read_dir(&dir) {
-            Ok(v) => v,
-            Err(_) => continue,
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = entry.file_name().to_string_lossy().to_string();
-            if path.is_dir() {
-                if name == ".git" || name == "node_modules" {
+
+    let mut roots: Vec<(PathBuf, Option<String>)> = vec![(src_dir.to_path_buf(), None)];
+    for (prefix, dir) in extras {
+        roots.push((dir.clone(), Some(prefix.clone())));
+    }
+    for (root, prefix) in roots {
+        let mut stack = vec![root.clone()];
+        while let Some(dir) = stack.pop() {
+            let entries = match std::fs::read_dir(&dir) {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().to_string();
+                if path.is_dir() {
+                    if name == ".git" || name == "node_modules" {
+                        continue;
+                    }
+                    stack.push(path);
                     continue;
                 }
-                stack.push(path);
-                continue;
+                let rel = path
+                    .strip_prefix(&root)
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_else(|_| name.clone());
+                let entry_name = match &prefix {
+                    Some(prefix) => format!("{}/{}", prefix.trim_end_matches('/'), rel),
+                    None => rel,
+                };
+                let mut f = std::fs::File::open(&path).map_err(|e| format!("读取文件失败：{e}"))?;
+                writer
+                    .start_file(entry_name, options)
+                    .map_err(|e| format!("写入 zip 条目失败：{e}"))?;
+                std::io::copy(&mut f, &mut writer).map_err(|e| format!("写入 zip 失败：{e}"))?;
             }
-            let rel = path
-                .strip_prefix(src_dir)
-                .map(|p| p.to_string_lossy().replace('\\', "/"))
-                .unwrap_or_else(|_| name.clone());
-            let mut f = std::fs::File::open(&path).map_err(|e| format!("读取文件失败：{e}"))?;
-            writer
-                .start_file(rel, options)
-                .map_err(|e| format!("写入 zip 条目失败：{e}"))?;
-            std::io::copy(&mut f, &mut writer).map_err(|e| format!("写入 zip 失败：{e}"))?;
         }
     }
     writer.finish().map_err(|e| format!("完成 zip 失败：{e}"))?;
@@ -939,6 +962,47 @@ mod tests {
         assert!(raw.contains("X-Test"));
         assert!(raw.contains("type: bearer"), "{raw}");
         assert!(raw.contains("tests"), "{raw}");
+    }
+
+    #[test]
+    fn export_zip_includes_external_collections() {
+        let base = tmp("zip-base");
+        std::fs::write(base.join("workspace.yml"), "name: WS
+").unwrap();
+        let inside = base.join("collections").join("local");
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::write(inside.join("opencollection.yml"), "opencollection: 1.0.0
+").unwrap();
+
+        let outside = tmp("zip-outside");
+        std::fs::write(outside.join("opencollection.yml"), "opencollection: 1.0.0
+").unwrap();
+        std::fs::create_dir_all(outside.join("sub")).unwrap();
+        std::fs::write(outside.join("sub").join("req.yml"), "info:
+  name: R
+").unwrap();
+
+        let zip_path = std::env::temp_dir().join("brs-ops-ws.zip");
+        let _ = std::fs::remove_file(&zip_path);
+        export_zip_with_extras(
+            &base,
+            &zip_path,
+            &[("collections/外部集合".to_string(), outside.clone())],
+        )
+        .unwrap();
+
+        let file = std::fs::File::open(&zip_path).unwrap();
+        let mut archive = zip::ZipArchive::new(file).unwrap();
+        let names: Vec<String> = (0..archive.len())
+            .map(|i| archive.by_index(i).unwrap().name().to_string())
+            .collect();
+        assert!(names.iter().any(|n| n == "workspace.yml"), "{names:?}");
+        assert!(names.iter().any(|n| n == "collections/local/opencollection.yml"), "{names:?}");
+        assert!(
+            names.iter().any(|n| n == "collections/外部集合/opencollection.yml"),
+            "工作区外的集合也要进 zip：{names:?}"
+        );
+        assert!(names.iter().any(|n| n == "collections/外部集合/sub/req.yml"), "{names:?}");
     }
 
     #[test]
