@@ -429,6 +429,13 @@ const PHRASES = {
   'More actions': '更多操作',
   'Add new API Spec': '新建 API 规范',
   'No API Specs found.': '暂无 API 规范',
+  // 集合为空的提示：逐词翻译会产出「无集合 found./yet」这类半中半英病句
+  'No collections found.': '暂无集合',
+  'No collections found': '暂无集合',
+  'No collections yet': '暂无集合',
+  'Create your first collection or open an existing one to get started.': '创建第一个集合，或打开已有集合开始使用。',
+  'Collection.': '集合。',
+  'You can include:': '可以包含：',
   'API Spec.': 'API 规范',
   'Create API Spec': '创建 API 规范',
   'Open API Spec': '打开 API 规范',
@@ -636,7 +643,8 @@ const WORDS = {
   sync: '同步', runner: '运行器', code: '代码', message: '消息', messages: '消息',
   server: '服务端', client: '客户端', host: '主机', port: '端口', domain: '域名',
   path: '路径', protocol: '协议', method: '方法', status: '状态', size: '大小',
-  duration: '耗时', docs: '文档', documentation: '文档', support: '支持', about: '关于',
+  duration: '耗时', docs: '文档',   documentation: '文档', support: '支持', about: '关于',
+  or: '或',
   version: '版本', repository: '仓库', loading: '加载中', success: '成功', error: '错误',
   // 注意：no 不能翻成「否」，否则 "No logs to display" 会变成「否logs to 显示」；
   // 「否」只用于 PHRASES 里明确的 Yes/No 二元选项。
