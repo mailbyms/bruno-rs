@@ -6,6 +6,7 @@ compile_error!(
 
 mod commands;
 mod hubs;
+mod menu;
 mod oauth2;
 mod oauth2_store;
 mod paths;
@@ -67,12 +68,23 @@ pub fn run() {
         }));
     }
 
-    builder
+    builder = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(state)
         // OAuth2 授权进行状态（取消 / 进度查询）
-        .manage(oauth2::FlowState::default())
+        .manage(oauth2::FlowState::default());
+
+    // macOS 的菜单在屏幕顶部系统菜单栏，由 Rust 原生构建；Windows / Linux 仍是
+    // 前端 AppTitleBar 里的自绘菜单，这里不覆盖 Tauri 的默认菜单行为。
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder
+            .menu(|app| menu::build_macos_menu(app))
+            .on_menu_event(|app, event| menu::handle_menu_event(app, event));
+    }
+
+    builder
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
             commands::renderer_ready,

@@ -1,10 +1,13 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import classNames from 'classnames';
 import styled from 'styled-components';
+import { useDispatch, useSelector } from 'react-redux';
 import MenuDropdown from 'ui/MenuDropdown';
 import Modal from 'components/Modal';
 import Portal from 'components/Portal';
 import { useApp } from 'providers/App';
+import { savePreferences } from 'providers/ReduxStore/slices/app';
+import { currentZoomPercentage, nextZoomPercentage, withZoomPercentage } from 'utils/common/zoom';
 import StyledWrapper from './StyledWrapper';
 
 const REPOSITORY_URL = 'https://github.com/mailbyms/bruno-rs';
@@ -32,6 +35,18 @@ const AppMenu = () => {
   const { ipcRenderer } = window;
   // 版本号跟 web/package.json 走，避免发版时漏改
   const { version } = useApp();
+  const dispatch = useDispatch();
+  const preferences = useSelector((state) => state.app.preferences);
+
+  // 缩放以 preferences.display.zoomPercentage 为准，实际应用由 AppProvider 统一处理
+  const handleZoom = useCallback(
+    (action) => {
+      const current = currentZoomPercentage(preferences);
+      const next = nextZoomPercentage(current, action);
+      dispatch(savePreferences(withZoomPercentage(preferences, next)));
+    },
+    [preferences, dispatch]
+  );
 
   const menus = useMemo(
     () => [
@@ -89,19 +104,19 @@ const AppMenu = () => {
             id: 'reset-zoom',
             label: '重置缩放',
             rightSection: shortcut('Ctrl+0'),
-            onClick: () => ipcRenderer?.invoke('renderer:reset-zoom')
+            onClick: () => handleZoom('reset-zoom')
           },
           {
             id: 'zoom-in',
             label: '放大',
             rightSection: shortcut('Ctrl++'),
-            onClick: () => ipcRenderer?.invoke('renderer:zoom-in')
+            onClick: () => handleZoom('zoom-in')
           },
           {
             id: 'zoom-out',
             label: '缩小',
             rightSection: shortcut('Ctrl+-'),
-            onClick: () => ipcRenderer?.invoke('renderer:zoom-out')
+            onClick: () => handleZoom('zoom-out')
           },
           { type: 'divider', id: 'view-div-2' },
           {
@@ -118,7 +133,7 @@ const AppMenu = () => {
         items: [{ id: 'about', label: '关于 Bruno RS', onClick: () => setAboutOpen(true) }]
       }
     ],
-    [ipcRenderer]
+    [ipcRenderer, handleZoom]
   );
 
   // 菜单展开时用 ←/→ 在菜单栏里横向切换（↑/↓/Enter/Esc 由 MenuDropdown 自己处理）

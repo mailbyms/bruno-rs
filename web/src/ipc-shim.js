@@ -655,6 +655,8 @@ function registerBridge(eventName) {
 const BRIDGED_EVENTS = [
   'main:load-preferences', 'main:load-global-environments', 'main:git-version',
   'main:open-preferences',
+  // macOS 原生菜单：打开集合 / 缩放 / 开发者工具由菜单事件回推
+  'main:open-collection', 'main:menu-command',
   'main:workspace-opened', 'main:workspaces-ready', 'main:workspace-config-updated',
   'main:collection-opened', 'main:collection-tree-loaded', 'main:collection-tree-updated',
   'main:hydrate-app-with-ui-state-snapshot', 'main:run-request-event',

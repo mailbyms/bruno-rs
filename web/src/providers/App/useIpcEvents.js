@@ -3,8 +3,10 @@ import {
   updateCookies,
   updatePreferences,
   setGitVersion,
-  setIsOpeningCollection
+  setIsOpeningCollection,
+  savePreferences
 } from 'providers/ReduxStore/slices/app';
+import { currentZoomPercentage, nextZoomPercentage, withZoomPercentage } from 'utils/common/zoom';
 import {
   updateServerStatus,
   addRequestLogEntries,
@@ -157,6 +159,22 @@ const useIpcEvents = () => {
 
     const removeOpenCollectionModalListener = ipcRenderer.on('main:open-collection', () => {
       dispatch(setIsOpeningCollection(true));
+    });
+
+    // macOS 原生菜单的视图类命令：缩放要同步偏好（设置页显示同一份值），
+    // 开发者工具直接走现有通道。
+    const removeMenuCommandListener = ipcRenderer.on('main:menu-command', (command) => {
+      if (command === 'toggle-devtools') {
+        ipcRenderer.invoke('renderer:toggle-devtools');
+        return;
+      }
+      if (!['reset-zoom', 'zoom-in', 'zoom-out'].includes(command)) return;
+      const state = store.getState();
+      const preferences = state.app?.preferences || {};
+      const current = currentZoomPercentage(preferences);
+      const next = nextZoomPercentage(current, command);
+      // 只改偏好；缩放的实际应用由 AppProvider 的 effect 统一处理
+      dispatch(savePreferences(withZoomPercentage(preferences, next)));
     });
 
     const removeWorkspacesReadyListener = ipcRenderer.on('main:workspaces-ready', () => {
@@ -452,6 +470,7 @@ const useIpcEvents = () => {
       removeCollectionMigrationProgressListener();
       removeOpenWorkspaceListener();
       removeOpenCollectionModalListener();
+      removeMenuCommandListener();
       removeWorkspacesReadyListener();
       removeWorkspaceConfigUpdatedListener();
       removeWorkspaceEnvironmentAddedListener();

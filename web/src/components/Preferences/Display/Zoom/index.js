@@ -6,7 +6,7 @@ import StyledWrapper from './StyledWrapper';
 import { IconReload } from '@tabler/icons';
 import { IconChevronDown, IconCheck } from '@tabler/icons';
 import Button from 'ui/Button/index';
-const { percentageToZoomLevel } = require('@usebruno/common');
+import { percentageToScale } from 'utils/common/zoom';
 
 // Zoom options for dropdown (50% to 150%)
 const ZOOM_OPTIONS = [
@@ -60,10 +60,9 @@ const Zoom = () => {
   };
 
   const handleSelect = (zoom) => {
-    // Apply zoom level to Electron window immediately
+    // 统一走倍率换算：Electron 的 zoomLevel 是对数值，直接当倍率用会缩错
     if (ipcRenderer) {
-      const zoomLevel = percentageToZoomLevel(zoom);
-      ipcRenderer.invoke('renderer:set-zoom-level', zoomLevel);
+      ipcRenderer.invoke('renderer:set-zoom-level', percentageToScale(zoom));
     }
 
     // Save to preferences via Redux (same pattern as layout)

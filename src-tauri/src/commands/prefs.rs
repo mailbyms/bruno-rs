@@ -408,11 +408,22 @@ pub fn toggle_devtools(app: tauri::AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub fn set_zoom_level(app: tauri::AppHandle, level: f64) -> Result<(), String> {
-    // 前端传的是 0.5–3 的比例；WebView2 的 zoom 也是比例
+    // 前端传的是 0.5–3 的比例
     let clamped = level.clamp(0.25, 5.0);
-    window_of(&app)?
-        .eval(&format!("document.documentElement.style.zoom = '{clamped}'"))
-        .map_err(|e| e.to_string())
+    let window = window_of(&app)?;
+    // macOS 用 WKWebView 的 pageZoom：对 documentElement 设 CSS zoom 会让布局按
+    // 缩放后的宽度重排，重置回 1 时标题栏和侧栏会错位一瞬（实测）。
+    #[cfg(target_os = "macos")]
+    {
+        window.set_zoom(clamped).map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        // WebView2 的 zoom 也是比例
+        window
+            .eval(&format!("document.documentElement.style.zoom = '{clamped}'"))
+            .map_err(|e| e.to_string())
+    }
 }
 
 #[tauri::command]

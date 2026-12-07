@@ -1,7 +1,8 @@
 import React, { useEffect } from 'react';
 import { get } from 'lodash';
-import { useDispatch } from 'react-redux';
+import { useDispatch, useSelector } from 'react-redux';
 import { refreshScreenWidth, hydrateSidebarState } from 'providers/ReduxStore/slices/app';
+import { applyZoomPercentage, currentZoomPercentage } from 'utils/common/zoom';
 import ConfirmAppClose from './ConfirmAppClose';
 import MigrateCollectionToYmlModal from 'components/MigrateCollectionToYmlModal';
 import useIpcEvents from './useIpcEvents';
@@ -20,6 +21,13 @@ export const AppProvider = (props) => {
   useOpenAPISyncPolling();
   useChangelogOnUpdate();
   const dispatch = useDispatch();
+  // 缩放的唯一应用点：启动恢复、设置页修改、菜单放大/缩小都只改偏好，
+  // 由这个 effect 统一落到 webview，避免三处各调一次。
+  const zoomPercentage = useSelector((state) => currentZoomPercentage(state.app.preferences));
+
+  useEffect(() => {
+    applyZoomPercentage(zoomPercentage);
+  }, [zoomPercentage]);
 
   useEffect(() => {
     dispatch(refreshScreenWidth());
