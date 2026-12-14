@@ -8,21 +8,15 @@ import {
   IconBrowser,
   IconUserCircle,
   IconKeyboard,
-  IconZoomQuestion,
-  IconSquareLetterB,
   IconDatabase,
   IconCertificate
 } from '@tabler/icons';
 
-import IconSparkles from 'components/Icons/IconSparkles';
-import Support from './Support';
 import General from './General';
 import Themes from './Themes';
 import Proxy from './ProxySettings';
 import Display from './Display';
 import Keybindings from './Keybindings';
-import Beta from './Beta';
-import AI from './AI';
 
 import ClientCertSettings from './ClientCertSettings';
 
@@ -65,24 +59,18 @@ const Preferences = () => {
         return <Keybindings />;
       }
 
-      case 'beta': {
-        return <Beta />;
-      }
-
-      case 'ai': {
-        return <AI />;
-      }
-
-      case 'support': {
-        return <Support />;
-      }
-
       case 'cache': {
         return <Cache />;
       }
 
       case 'clientCert': {
         return <ClientCertSettings />;
+      }
+
+      // AI / Support / Beta 三个页面已移除。activePreferencesTab 只存在内存里，
+      // 但旧的 tab 名仍可能从持久化状态或深链进来，统一回落到 General。
+      default: {
+        return <General />;
       }
     }
   };
@@ -115,21 +103,9 @@ const Preferences = () => {
             <IconKeyboard size={16} strokeWidth={1.5} />
             Keybindings
           </div>
-          <div className={getTabClassname('ai')} role="tab" onClick={() => setTab('ai')}>
-            <IconSparkles size={16} strokeWidth={1.5} />
-            AI
-          </div>
           <div className={getTabClassname('cache')} role="tab" onClick={() => setTab('cache')}>
             <IconDatabase size={16} strokeWidth={1.5} />
             Cache
-          </div>
-          <div className={getTabClassname('support')} role="tab" onClick={() => setTab('support')}>
-            <IconZoomQuestion size={16} strokeWidth={1.5} />
-            Support
-          </div>
-          <div className={getTabClassname('beta')} role="tab" onClick={() => setTab('beta')}>
-            <IconSquareLetterB size={16} strokeWidth={1.5} />
-            Beta
           </div>
         </div>
         <section
