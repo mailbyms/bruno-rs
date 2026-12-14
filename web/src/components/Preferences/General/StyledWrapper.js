@@ -98,6 +98,13 @@ const StyledWrapper = styled.div`
     &:hover {
       text-decoration: underline;
     }
+
+    &:disabled {
+      color: ${(props) => props.theme.text};
+      opacity: 0.5;
+      cursor: default;
+      text-decoration: none;
+    }
   }
 `;
 

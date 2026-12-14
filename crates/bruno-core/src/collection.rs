@@ -31,6 +31,21 @@ pub fn is_collection_dir(path: &Path) -> bool {
     path.join(ROOT_FILE).is_file()
 }
 
+/// 扫描目录**下一级**的集合根（用于「默认位置」一键导入）。
+///
+/// 只认一级子目录：默认位置通常是「一排集合的父目录」，再往下扫会把集合内部的
+/// 子文件夹当成独立集合。结果按路径排序，保证多次扫描顺序稳定。
+pub fn scan_collection_dirs(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let entries = std::fs::read_dir(dir).map_err(|e| format!("读取目录失败 {}：{e}", dir.display()))?;
+    let mut found: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir() && is_collection_dir(path))
+        .collect();
+    found.sort();
+    Ok(found)
+}
+
 /// 加载集合：读取根文件 + 扫描目录树
 pub fn load_collection(path: &Path) -> Result<Collection, String> {
     if !is_collection_dir(path) {
@@ -702,4 +717,44 @@ pub fn body_to_ui(body: Option<&BodyData>) -> serde_json::Value {
         _ => {}
     }
     base
+}
+
+#[cfg(test)]
+mod scan_tests {
+    use super::*;
+
+    fn mk(path: &Path, root: bool) {
+        std::fs::create_dir_all(path).unwrap();
+        if root {
+            std::fs::write(path.join(ROOT_FILE), "opencollection: 1.0.0\n").unwrap();
+        }
+    }
+
+    #[test]
+    fn scans_only_direct_children_that_are_collections() {
+        let base = std::env::temp_dir().join(format!("bruno-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        mk(&base.join("alpha"), true);
+        mk(&base.join("beta"), true);
+        mk(&base.join("plain-folder"), false);
+        // 集合内部的子目录不能再被当成集合
+        mk(&base.join("alpha").join("inner"), true);
+        std::fs::write(base.join("notes.txt"), "x").unwrap();
+
+        let found = scan_collection_dirs(&base).unwrap();
+        let names: Vec<String> = found
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["alpha", "beta"]);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn missing_directory_is_an_error() {
+        let base = std::env::temp_dir().join("bruno-scan-missing-dir");
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(scan_collection_dirs(&base).is_err());
+    }
 }

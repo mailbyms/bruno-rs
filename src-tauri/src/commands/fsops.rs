@@ -479,6 +479,58 @@ pub fn ensure_collections_folder(workspace_path: String) -> Result<String, Strin
     Ok(ops::to_slash(&dir))
 }
 
+/// `renderer:scan-collections`：扫描某个目录**下一级**的集合。
+///
+/// 「默认位置」只决定新建集合落在哪，从不参与扫描；用户把集合目录整体改名或换盘后，
+/// 工作区里登记的仍是旧绝对路径。这个命令给前端一个「把此目录下的集合加进来」的入口。
+#[tauri::command]
+pub fn scan_collections(dir: String) -> Result<Vec<J>, String> {
+    let root = ops::to_path(&dir);
+    if !root.is_dir() {
+        return Err(format!("目录不存在：{}", ops::to_slash(&root)));
+    }
+    let found = bruno_core::scan_collection_dirs(&root)?;
+    Ok(found
+        .iter()
+        .map(|path| {
+            json!({
+                "name": path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("Collection"),
+                "path": ops::to_slash(path),
+            })
+        })
+        .collect())
+}
+
+/// `renderer:load-unopenable-workspace-collections`：工作区里登记了、但磁盘上打不开的集合。
+///
+/// 只有路径失效（改名、换盘、被删）或目录里已没有 opencollection.yml 才会上报；
+/// 前端用它在侧栏/工作区首页标红并允许「移除记录」。
+#[tauri::command]
+pub fn load_unopenable_workspace_collections(
+    state: State<'_, AppState>,
+    workspace_path: String,
+) -> Vec<J> {
+    state
+        .collections_for_workspace_path(&workspace_path)
+        .into_iter()
+        .filter(|c| {
+            let path = ops::to_path(&c.path);
+            !bruno_core::is_collection_dir(&path)
+        })
+        .map(|c| {
+            let path = ops::to_path(&c.path);
+            json!({
+                "name": c.name,
+                "path": c.path,
+                "missing": !path.exists(),
+            })
+        })
+        .collect()
+}
+
 #[tauri::command]
 pub fn is_bruno_collection_zip(pathname: String) -> bool {
     ops::is_collection_zip(&ops::to_path(&pathname)).unwrap_or(false)

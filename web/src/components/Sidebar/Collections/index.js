@@ -59,6 +59,15 @@ const Collections = ({ showSearch, isCreatingCollection, onCreateClick, onDismis
     return map;
   }, [sidebarEntries]);
 
+  // 打不开的集合（目录改名 / 换盘 / 被删）同样按路径索引，供 MissingCollectionRow 渲染。
+  const missingByPath = useMemo(() => {
+    const map = new Map();
+    for (const entry of sidebarEntries) {
+      if (entry.kind === 'missing' && entry.entry?.path) map.set(entry.entry.path, entry.entry);
+    }
+    return map;
+  }, [sidebarEntries]);
+
   // Multi-select drag context, computed once for the whole list and threaded to rows via SidebarRow.
   const selectionInfo = useMemo(
     () => (selectedSidebarUids.length > 1 ? getSelectionInfo({ collections, selectedUids: selectedSidebarUids }) : null),
@@ -148,6 +157,7 @@ const Collections = ({ showSearch, isCreatingCollection, onCreateClick, onDismis
               itemsByUid={itemsByUid}
               collectionsByUid={collectionsByUid}
               ghostsByPath={ghostsByPath}
+              missingByPath={missingByPath}
               isCollectionMultiDragDisabled={isCollectionMultiDragDisabled}
               isItemMultiDragDisabled={isItemMultiDragDisabled}
               multiDragCollections={multiDragCollections}

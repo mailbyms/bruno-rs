@@ -293,12 +293,12 @@ export const flattenSidebarTree = (sidebarEntries = [], options = {}) => {
     if (!entry) continue;
 
     // A ghost represents a missing Git-backed collection and is never expanded.
-    if (entry.kind === 'ghost') {
+    if (entry.kind === 'ghost' || entry.kind === 'missing') {
       const ghost = entry.entry || {};
 
       appendRow({
-        id: `ghost:${ghost.path}`,
-        kind: 'ghost',
+        id: `${entry.kind}:${ghost.path}`,
+        kind: entry.kind,
         depth: 0,
         collectionUid: null,
         collectionPathname: ghost.path || null,

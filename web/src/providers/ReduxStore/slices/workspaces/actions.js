@@ -851,9 +851,24 @@ export const loadWorkspaceCollections = (workspaceUid, force = false) => {
         });
       }
 
+      // 哪些条目磁盘上打不开必须一起取：侧栏据此渲染「失效行」（可移除记录）。
+      // 不取的话这些条目会被静默丢弃，用户只看到侧栏空了，也没有清理入口。
+      let unopenableCollections = workspace.unopenableCollections || [];
+      if (workspace.pathname) {
+        try {
+          unopenableCollections = await ipcRenderer.invoke(
+            'renderer:load-unopenable-workspace-collections',
+            workspace.pathname
+          );
+        } catch (error) {
+          console.warn('Failed to resolve unopenable workspace collections', error);
+        }
+      }
+
       dispatch(updateWorkspace({
         uid: workspaceUid,
-        collections
+        collections,
+        unopenableCollections
       }));
 
       dispatch(updateWorkspaceLoadingState({ workspaceUid, loadingState: 'loaded' }));

@@ -47,4 +47,35 @@ describe('buildSidebarEntries', () => {
     expect(entries).toHaveLength(1);
     expect(entries[0].kind).toBe('ghost');
   });
+
+  it('renders unopenable collections as missing rows so they can be removed', () => {
+    platformUtils.isWindowsOS.mockReturnValue(true);
+
+    const activeWorkspace = {
+      type: 'default',
+      collections: [{ path: 'C:/opt/bruno-rs/test', name: 'test' }],
+      // 后端返回的路径大小写与工作区记录不一致时必须仍然匹配
+      unopenableCollections: [{ path: 'c:/OPT/bruno-rs/TEST', name: 'test', missing: true }]
+    };
+
+    const entries = buildSidebarEntries({ collections: [], activeWorkspace, workspaces: [] });
+
+    expect(entries).toHaveLength(1);
+    expect(entries[0].kind).toBe('missing');
+    expect(entries[0].entry.path).toBe('C:/opt/bruno-rs/test');
+  });
+
+  it('drops collections that are merely not mounted yet', () => {
+    platformUtils.isWindowsOS.mockReturnValue(true);
+
+    const activeWorkspace = {
+      type: 'default',
+      collections: [{ path: 'C:/opt/bruno-rs/loading', name: 'loading' }],
+      unopenableCollections: []
+    };
+
+    const entries = buildSidebarEntries({ collections: [], activeWorkspace, workspaces: [] });
+
+    expect(entries).toHaveLength(0);
+  });
 });

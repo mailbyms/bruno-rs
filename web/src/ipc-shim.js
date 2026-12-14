@@ -106,6 +106,10 @@ const COMMAND_MAP = {
   'renderer:load-workspace-collections': {
     cmd: 'load_workspace_collections', args: (a) => ({ workspacePath: a[0] })
   },
+  'renderer:scan-collections': { cmd: 'scan_collections', args: (a) => ({ dir: a[0] ?? '' }) },
+  'renderer:load-unopenable-workspace-collections': {
+    cmd: 'load_unopenable_workspace_collections', args: (a) => ({ workspacePath: a[0] ?? '' })
+  },
   'renderer:open-multiple-collections': {
     cmd: 'open_multiple_collections',
     args: (a) => ({ collectionPaths: a[0] || [], options: a[1] || null })
@@ -600,7 +604,6 @@ const PASS_THROUGH = [];
 
 // 需要「空但类型正确」返回值的通道：返回 null 会让上游 .filter/.map 崩掉
 const EMPTY_RESPONSES = {
-  'renderer:load-unopenable-workspace-collections': [],
   'renderer:load-workspace-api-specs': [],
   'renderer:load-workspace-apispecs': [],
   // TerminalTab 在启动时（尤其_devTools 快照把 terminal 设为 activeTab 时）

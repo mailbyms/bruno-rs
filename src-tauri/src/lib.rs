@@ -137,6 +137,8 @@ pub fn run() {
             commands::fsops::get_collection_workspaces,
             commands::fsops::set_collection_workspace,
             commands::fsops::ensure_collections_folder,
+            commands::fsops::scan_collections,
+            commands::fsops::load_unopenable_workspace_collections,
             commands::fsops::is_bruno_collection_zip,
             commands::fsops::import_collection_zip,
             commands::fsops::save_folder_root,

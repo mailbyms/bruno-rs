@@ -2168,6 +2168,20 @@ export const buildSidebarEntries = ({ collections = [], workspaces = [], activeW
 
   const isDefaultWorkspace = activeWorkspace?.type === 'default';
 
+  // 后端确认「目录缺失 / 不是集合」的路径。只有这些才渲染成失效行：
+  // 启动时集合是异步挂载的，若把所有「尚未挂载」都当失效，侧栏会闪过一片删除线。
+  // key 必须和下方 loadedByPath / wc 的归一化方式完全一致（Windows 还要 toLowerCase），
+  // 否则大小写不同就匹配不上，失效行永远不出现。
+  const normalizedPathKey = (value) => {
+    const key = normalizePath(value);
+    return isWindowsOS() ? key.toLowerCase() : key;
+  };
+  const unopenablePaths = new Set(
+    (activeWorkspace.unopenableCollections || [])
+      .map((wc) => (wc?.path ? normalizedPathKey(wc.path) : null))
+      .filter(Boolean)
+  );
+
   const loadedByPath = new Map();
   for (const c of collections) {
     if (isScratchCollection(c, workspaces)) continue;
@@ -2189,6 +2203,10 @@ export const buildSidebarEntries = ({ collections = [], workspaces = [], activeW
       entries.push({ kind: 'loaded', collection: loaded, key: loaded.uid });
     } else if (wc.remote && !isDefaultWorkspace) {
       entries.push({ kind: 'ghost', entry: wc, key: `ghost:${wc.path}` });
+    } else if (unopenablePaths.has(key)) {
+      // 磁盘上打不开的条目也要显示：直接丢掉的话用户只看到「侧栏空了」，
+      // 既不知道是记录失效，也没有入口清理（改名 / 换盘后的旧路径就是这种情况）。
+      entries.push({ kind: 'missing', entry: wc, key: `missing:${wc.path}` });
     }
   }
 

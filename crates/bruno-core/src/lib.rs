@@ -25,7 +25,7 @@ pub mod scripts;
 pub mod tls;
 pub mod ws;
 
-pub use collection::{load_collection, Collection};
+pub use collection::{is_collection_dir, load_collection, scan_collection_dirs, Collection};
 pub use import::import_collection;
 pub use persist::{disk_auth_to_ui, request_yaml, save_request_file};
 pub use postman::postman_to_bruno;

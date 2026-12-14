@@ -38,6 +38,7 @@ const CollectionsList = ({ workspace }) => {
   const [deleteCollectionModalOpen, setDeleteCollectionModalOpen] = useState(false);
   const [shareCollectionModalOpen, setShareCollectionModalOpen] = useState(false);
   const [selectedCollectionUid, setSelectedCollectionUid] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
   const [gitTarget, setGitTarget] = useState(null);
   const [showConnectGitModal, setShowConnectGitModal] = useState(false);
   const [showRemoveGitModal, setShowRemoveGitModal] = useState(false);
@@ -196,14 +197,11 @@ const CollectionsList = ({ workspace }) => {
 
   const handleRemoveCollection = (collection) => {
     dropdownRefs.current[collection.uid]?.hide();
-    if (collection.failedToOpen || collection.notFoundLocally) {
+    // 未挂载 / 磁盘上已不存在：没有可关闭的标签页，直接移除工作区记录即可
+    if (collection.failedToOpen || collection.notFoundLocally || collection.isLoaded === false) {
       dispatch(removeCollectionFromWorkspaceAction(workspace.uid, collection.pathname))
         .then(() => toast.success('Collection removed from workspace'))
         .catch(() => toast.error('An error occurred while removing the collection'));
-      return;
-    }
-    if (collection.isLoaded === false) {
-      toast.error('Cannot remove collections that are not loaded');
       return;
     }
     setSelectedCollectionUid(collection.uid);
@@ -212,11 +210,8 @@ const CollectionsList = ({ workspace }) => {
 
   const handleDeleteCollection = (collection) => {
     dropdownRefs.current[collection.uid]?.hide();
-    if (collection.isLoaded === false) {
-      toast.error('Cannot delete collections that are not loaded');
-      return;
-    }
-    setSelectedCollectionUid(collection.uid);
+    // 不再拒绝未加载的集合：路径失效时弹窗会退化成「仅移除记录」
+    setDeleteTarget(collection);
     setDeleteCollectionModalOpen(true);
   };
 
@@ -291,13 +286,13 @@ const CollectionsList = ({ workspace }) => {
         />
       )}
 
-      {deleteCollectionModalOpen && selectedCollectionUid && (
+      {deleteCollectionModalOpen && deleteTarget && (
         <DeleteCollection
-          collectionUid={selectedCollectionUid}
+          collection={deleteTarget}
           workspaceUid={workspace.uid}
           onClose={() => {
             setDeleteCollectionModalOpen(false);
-            setSelectedCollectionUid(null);
+            setDeleteTarget(null);
           }}
         />
       )}

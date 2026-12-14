@@ -1,10 +1,12 @@
-import React, { useRef, useEffect, useCallback } from 'react';
+import React, { useRef, useEffect, useCallback, useState } from 'react';
 import get from 'lodash/get';
 import debounce from 'lodash/debounce';
 import { useFormik } from 'formik';
 import { useSelector, useDispatch } from 'react-redux';
 import { savePreferences } from 'providers/ReduxStore/slices/app';
 import { browseDirectory } from 'providers/ReduxStore/slices/collections/actions';
+import { loadWorkspaceCollections } from 'providers/ReduxStore/slices/workspaces/actions';
+import { getErrorMessage } from 'utils/common/error';
 import StyledWrapper from './StyledWrapper';
 import * as Yup from 'yup';
 import toast from 'react-hot-toast';
@@ -14,7 +16,9 @@ import { SettingsGroup, CheckboxSetting, SettingsField } from '../SettingsLayout
 
 const General = () => {
   const preferences = useSelector((state) => state.app.preferences);
+  const activeWorkspaceUid = useSelector((state) => state.workspaces.activeWorkspaceUid);
   const dispatch = useDispatch();
+  const [scanningDefaultLocation, setScanningDefaultLocation] = useState(false);
   // The file input is hidden; the visible button forwards its click here.
   const inputFileCaCertificateRef = useRef();
 
@@ -174,6 +178,49 @@ const General = () => {
         console.error(error);
         toast.error('Failed to browse for a default location');
       });
+  };
+
+  // 「扫描并添加」：默认位置只决定新建集合落在哪，不会自动发现已有集合。
+  // 用户把集合目录改名或换盘后，工作区里登记的仍是旧路径，这里给一个一键收录的入口。
+  const scanDefaultLocation = async () => {
+    const dir = formik.values.defaultLocation;
+    if (!dir) {
+      toast.error('Set a default location first');
+      return;
+    }
+    const { ipcRenderer } = window;
+    setScanningDefaultLocation(true);
+    try {
+      const found = await ipcRenderer.invoke('renderer:scan-collections', dir);
+      if (!Array.isArray(found) || found.length === 0) {
+        toast.error('No collections found in this folder');
+        return;
+      }
+      const result = await ipcRenderer.invoke(
+        'renderer:open-multiple-collections',
+        found.map((collection) => collection.path),
+        {}
+      );
+      const openedCount = result?.opened?.length || 0;
+      const failedCount = result?.failed?.length || 0;
+
+      if (activeWorkspaceUid) {
+        await dispatch(loadWorkspaceCollections(activeWorkspaceUid, true));
+      }
+
+      if (openedCount > 0 && failedCount > 0) {
+        toast.success(`Added ${openedCount} collection${openedCount === 1 ? '' : 's'}, ${failedCount} could not be opened`);
+      } else if (openedCount > 0) {
+        toast.success(`Added ${openedCount} collection${openedCount === 1 ? '' : 's'}`);
+      } else {
+        toast.error('None of the collections in this folder could be opened');
+      }
+    } catch (error) {
+      console.error('Failed to scan default location', error);
+      toast.error(getErrorMessage(error) || 'Failed to scan this folder for collections');
+    } finally {
+      setScanningDefaultLocation(false);
+    }
   };
 
   const customCaCertificateEnabled = formik.values.customCaCertificate.enabled;
@@ -357,6 +404,15 @@ const General = () => {
               onClick={browseDefaultLocation}
             >
               Browse
+            </button>
+            <button
+              type="button"
+              className="default-location-browse"
+              data-testid="general-scan-default-location"
+              disabled={scanningDefaultLocation}
+              onClick={scanDefaultLocation}
+            >
+              {scanningDefaultLocation ? 'Scanning...' : 'Scan & Add'}
             </button>
           </SettingsField>
         </SettingsGroup>

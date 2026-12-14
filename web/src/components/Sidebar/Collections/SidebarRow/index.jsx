@@ -4,8 +4,9 @@ import CollectionItemRow from '../Collection/CollectionItem/CollectionItemRow';
 import GitRemoteCollectionRow from '../GitRemoteCollectionRow';
 import ExampleItem from '../Collection/CollectionItem/ExampleItem';
 import EmptyCtaRow from './EmptyCtaRow';
+import MissingCollectionRow from '../MissingCollectionRow';
 
-const resolveRowObject = ({ row, itemsByUid, collectionsByUid, ghostsByPath }) => {
+const resolveRowObject = ({ row, itemsByUid, collectionsByUid, ghostsByPath, missingByPath }) => {
   switch (row.kind) {
     case 'collection':
     case 'empty-cta':
@@ -19,6 +20,8 @@ const resolveRowObject = ({ row, itemsByUid, collectionsByUid, ghostsByPath }) =
       return itemsByUid.get(row.itemUid);
     case 'ghost':
       return ghostsByPath.get(row.collectionPathname);
+    case 'missing':
+      return missingByPath?.get(row.collectionPathname);
     default:
       return undefined;
   }
@@ -66,6 +69,10 @@ const renderRow = (props) => {
     case 'ghost': {
       if (!resolved) return null;
       return <GitRemoteCollectionRow entry={resolved} />;
+    }
+    case 'missing': {
+      if (!resolved) return null;
+      return <MissingCollectionRow entry={resolved} />;
     }
     case 'example': {
       const item = resolved;

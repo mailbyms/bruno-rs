@@ -644,6 +644,18 @@ const PHRASES = {
   'Requests will appear here as you make API calls': '发送 API 请求后，请求将显示在此处',
   'Manage Workspace': '管理工作区',
 
+  // 默认位置扫描（集合目录改名/换盘后把已有集合重新收录进工作区）
+  'Scan & Add': '扫描并添加',
+  'Scanning...': '扫描中...',
+  'Set a default location first': '请先设置默认位置',
+  'No collections found in this folder': '该目录下没有找到集合',
+  'None of the collections in this folder could be opened': '该目录下的集合都无法打开',
+  'Remove Collection': '移除集合',
+  'Show in folder': '在文件夹中显示',
+  'Remove from workspace': '从工作区移除',
+  'Collection or workspace not found': '找不到该集合或工作区',
+  'Only the workspace entry will be removed; nothing is deleted.': '只会移除工作区记录，不会删除任何文件。',
+
   // 「是 / 否」只在明确的二元选项里才这么翻，别让 no 在句子里变成「否」
   'Yes': '是',
   'No': '否'
@@ -748,7 +760,10 @@ const COUNT_PATTERNS = [
   // 请求头面板底部按钮带数量（`Show Additional Headers (5)`）
   [/^(Show|Hide) Additional Headers \((\d+)\)$/, (match, action, count) => `${action === 'Show' ? '显示' : '隐藏'}额外请求头 (${count})`],
   // 继承头的来源提示：`Open headers in collection “Demo”`（引号是中文弯引号）
-  [/^Open headers in (collection|folder) “(.+)”$/, (match, kind, name) => `打开${kind === 'folder' ? '文件夹' : '集合'}“${name}”的请求头`]
+  [/^Open headers in (collection|folder) “(.+)”$/, (match, kind, name) => `打开${kind === 'folder' ? '文件夹' : '集合'}“${name}”的请求头`],
+  // 默认位置扫描结果（单复数由调用方拼好）
+  [/^Added (\d+) collections?$/, '$1 个集合已添加'],
+  [/^Added (\d+) collections?, (\d+) could not be opened$/, '$1 个集合已添加，$2 个无法打开']
 ];
 
 // 域名 / IPv4（可带端口）/ 以斜杠开头的 URL 路径：这些是数据，不是界面文案
