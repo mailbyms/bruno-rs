@@ -113,7 +113,19 @@ const cases = [
   ['Automatically added at runtime', '运行时自动添加'],
   ['Automatically added at runtime. Required by HTTP, cannot be omitted', '运行时自动添加。HTTP 协议必需，不可省略'],
   ['Unnamed', '未命名'],
-  ['Header name cannot contain spaces or newlines', '请求头名称不能包含空格或换行']
+  ['Header name cannot contain spaces or newlines', '请求头名称不能包含空格或换行'],
+  // 保存成功 toast：逐词翻只剩 saved / successfully 两个英文词，
+  // byWords 见连续英文就放弃，整句会保持英文。
+  ['Request saved successfully', '请求已保存'],
+  ['Changes saved successfully', '更改已保存'],
+  ['Collection Settings saved successfully', '集合设置已保存'],
+  ['Documentation saved successfully', '文档已保存'],
+  ['Collection created!', '集合已创建'],
+  ['Collection renamed!', '集合已重命名'],
+  ['Copied to clipboard', '已复制到剪贴板'],
+  ['Could not copy the code', '无法复制代码'],
+  ['Cookie added successfully', 'Cookie 已添加'],
+  ['All shortcuts have been reset to default', '所有快捷键已恢复默认']
 ];
 
 let failed = 0;
