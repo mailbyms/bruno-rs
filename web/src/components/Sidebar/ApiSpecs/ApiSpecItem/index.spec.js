@@ -68,7 +68,7 @@ const NOT_AN_API = {
 
 const renderRow = (apiSpec) => {
   const state = {
-    app: { preferences: { beta: { 'mock-server': true } } },
+    app: { preferences: {} },
     tabs: { tabs: [], activeTabUid: null }
   };
   useSelector.mockImplementation((selector) => selector(state));

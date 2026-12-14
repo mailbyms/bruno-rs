@@ -53,7 +53,6 @@ const cases = [
   ['Code Editor Font', '代码编辑器字体'],
   ['Separate hosts with commas. Wildcards are supported.', '用逗号分隔主机，支持通配符。'],
   ['Reopen Last Closed Tab', '重新打开最近关闭的标签页'],
-  ['Beta Features', '测试版功能'],
   ['No mock servers yet.', '暂无 Mock 服务'],
   ['No cookies found', '暂无 Cookie'],
   ['Requests will appear here as you make API calls', '发送 API 请求后，请求将显示在此处'],

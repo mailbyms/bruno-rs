@@ -208,6 +208,12 @@ export const appSlice = createSlice({
     },
     updatePreferences: (state, action) => {
       state.preferences = action.payload || {};
+      // Beta 功能开关已彻底移除（没有读取方，界面上也没有入口）。
+      // 旧 preferences.json 里可能还留着 beta 字段，进入内存时直接丢掉，
+      // 下次保存偏好时自然从磁盘消失，不需要单独的迁移脚本。
+      if ('beta' in state.preferences) {
+        delete state.preferences.beta;
+      }
       if (!state.preferences.font) {
         state.preferences.font = {};
       }
