@@ -166,3 +166,22 @@ describe('API spec tabs', () => {
     expect(state.sidebarRevealRequest).toEqual({ uid: 'req-1', requestedAt: 200 });
   });
 });
+
+describe('closeTabs scoped to a collection', () => {
+  it('keeps the same-uid tab of another collection open', () => {
+    // item uid 由集合内相对路径派生，两个集合里的同名同路径请求 uid 相同
+    const state = {
+      tabs: [
+        { uid: 'req-1', collectionUid: 'col-a', type: 'http-request' },
+        { uid: 'req-1', collectionUid: 'col-b', type: 'http-request' }
+      ],
+      activeTabUid: 'req-1',
+      recentlyClosedTabs: []
+    };
+
+    const next = reducer(state, closeTabs({ tabUids: ['req-1'], collectionUid: 'col-a' }));
+
+    expect(next.tabs).toHaveLength(1);
+    expect(next.tabs[0].collectionUid).toBe('col-b');
+  });
+});

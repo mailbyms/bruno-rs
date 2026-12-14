@@ -81,6 +81,9 @@ pub struct AppState {
     pub cookies: std::sync::Arc<Mutex<CookieJar>>,
     /// 集合 Runner 的取消标志
     pub runner_cancel: AtomicBool,
+    /// 单请求的取消句柄（cancelTokenUid -> 发送端）。`send_http_request` 用
+    /// `tokio::select!` 挂着这个 channel，取消时 drop 掉请求 future 即可中断连接。
+    pub inflight_cancel: Mutex<HashMap<String, tokio::sync::oneshot::Sender<()>>>,
     /// 前端握手是否完成（`renderer:app-ready`）：未完成时收到关闭请求直接放行，
     /// 否则关闭确认走不完，窗口会关不掉
     pub ui_ready: AtomicBool,
@@ -146,6 +149,7 @@ impl AppState {
             preferences: Mutex::new(preferences),
             cookies: std::sync::Arc::new(Mutex::new(cookies)),
             runner_cancel: AtomicBool::new(false),
+            inflight_cancel: Mutex::new(HashMap::new()),
             ui_ready: AtomicBool::new(false),
             watchers: Mutex::new(HashMap::new()),
             ws_hub: std::sync::Arc::new(crate::hubs::WsHub::new()),

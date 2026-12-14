@@ -208,15 +208,8 @@ const ResponsePane = ({ item, collection }) => {
     );
   }
 
-  if (isLoading && !item.response) {
-    return (
-      <StyledWrapper className="flex flex-col h-full relative">
-        <Overlay item={item} collection={collection} />
-      </StyledWrapper>
-    );
-  }
-
-  if (!item.response && !requestTimeline?.length) {
+  // 发送中：响应区整体交给加载视图（旧响应不再渲染），只显示「正在发送请求…」
+  if (!isLoading && !item.response && !requestTimeline?.length) {
     return (
       <HeightBoundContainer>
         <Placeholder />
@@ -302,25 +295,35 @@ const ResponsePane = ({ item, collection }) => {
         />
       </div>
       <section className="response-pane-content">
-        {isLoading ? <Overlay item={item} collection={collection} /> : null}
-        {alertsSection}
-        <div
-          className={classnames('response-tab-content', { hidden: responsePaneErrors.isCardFullPane })}
-          data-testid="response-tab-content"
-          onContextMenu={(event) => setAsVariable.openFromDomSelection(event, { collection, item })}
-        >
-          {!item?.response ? (
-            focusedTab?.responsePaneTab === 'timeline' && requestTimeline?.length ? (
-              <Timeline
-                collection={collection}
-                item={item}
-                activeTabUid={activeTabUid}
-              />
-            ) : null
-          ) : (
-            <>{getTabPanel(focusedTab.responsePaneTab)}</>
-          )}
-        </div>
+        {isLoading ? (
+          <Overlay item={item} collection={collection} />
+        ) : (
+          <>
+            {alertsSection}
+            <div
+              className={classnames('response-tab-content', { hidden: responsePaneErrors.isCardFullPane })}
+              data-testid="response-tab-content"
+              onContextMenu={(event) => setAsVariable.openFromDomSelection(event, { collection, item })}
+            >
+              {!item?.response ? (
+                focusedTab?.responsePaneTab === 'timeline' && requestTimeline?.length ? (
+                  <Timeline
+                    collection={collection}
+                    item={item}
+                    activeTabUid={activeTabUid}
+                  />
+                ) : requestTimeline?.length ? (
+                  // 有发送记录但没有响应 = 上一次请求被取消（或没有拿到响应）
+                  <div className="px-4 py-6 text-sm opacity-60" data-testid="response-empty-hint">
+                    Request cancelled
+                  </div>
+                ) : null
+              ) : (
+                <>{getTabPanel(focusedTab.responsePaneTab)}</>
+              )}
+            </div>
+          </>
+        )}
       </section>
     </StyledWrapper>
   );

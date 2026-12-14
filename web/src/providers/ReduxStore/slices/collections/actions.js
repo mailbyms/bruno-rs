@@ -33,6 +33,7 @@ import {
 } from 'utils/collections';
 import { uuid, waitForNextTick } from 'utils/common';
 import { cancelNetworkRequest, connectWS, sendGrpcRequest, sendNetworkRequest, sendWsRequest } from 'utils/network/index';
+import { getErrorMessage } from 'utils/common/error';
 import { callIpc } from 'utils/common/ipc';
 import brunoClipboard from 'utils/bruno-clipboard';
 
@@ -57,6 +58,7 @@ import {
   collectionAddOauth2CredentialsByUrl,
   collectionClearOauth2CredentialsByUrlAndCredentialsId,
   initRunRequestEvent,
+  runRequestEvent,
   updateRunnerConfiguration as _updateRunnerConfiguration,
   updateActiveConnections,
   saveRequest as _saveRequest,
@@ -108,7 +110,8 @@ import {
   getTreePathFromCollectionToItem,
   mergeHeaders,
   isPathOrDescendant,
-  isCollectionItemCollapsed
+  isCollectionItemCollapsed,
+  recursivelyGetAllItemUids
 } from 'utils/collections/index';
 import { sanitizeName } from 'utils/common/regex';
 import { applyScriptEnvVars, getScriptModifiedKeys, writesCollidingSecrets, DUPLICATE_SECRET_NAMES_ERROR } from 'utils/environments';
@@ -128,6 +131,19 @@ import {
   hydrateCollectionTabs,
   hydrateSnapshotLookups
 } from 'utils/snapshot';
+
+/**
+ * 集合树里的 pathname 是「相对集合根」的（集合根的 pathname 才是绝对路径）。
+ * 后端 new-request / new-folder / clone-* 一律按绝对路径解析——相对路径没有集合上下文，
+ * 无法反推属于哪个集合（两个集合里可能有同名同相对路径的条目）。
+ * 因此凡是要把文件夹内的 pathname 交给这些命令，都必须先补上集合根，
+ * 否则会报「路径不属于任何已打开集合」而在界面上静默失败。
+ */
+const resolveAbsolutePathname = (collectionPathname, pathname) => {
+  if (!pathname) return collectionPathname;
+  if (path.isAbsolute(pathname)) return pathname;
+  return path.join(collectionPathname, pathname);
+};
 
 export const renameCollection = (newName, collectionUid) => (dispatch, getState) => {
   const state = getState();
@@ -647,22 +663,42 @@ export const sendRequest = (item, collectionUid) => (dispatch, getState) => {
     });
     const isGrpcRequest = itemCopy.type === 'grpc-request';
     const isWsRequest = itemCopy.type === 'ws-request';
+
+    // 请求根本没跑起来（gRPC/WS 连接失败、参数错误、超时等）时也必须复位 requestState，
+    // 否则发送按钮会一直停在「取消」、响应区一直停在加载态。
+    const handleStartFailure = (err) => {
+      toast.error(getErrorMessage(err, 'Something went wrong'));
+      const request = itemCopy.draft?.request || itemCopy.request;
+      dispatch(
+        responseReceived({
+          itemUid,
+          collectionUid,
+          response: null,
+          requestSent: request ? { url: request.url, method: request.method } : undefined
+        })
+      );
+    };
+
     if (isGrpcRequest) {
       sendGrpcRequest(itemCopy, collectionCopy, environment, collectionCopy.runtimeVariables)
         .then(resolve)
-        .catch((err) => {
-          toast.error(err.message);
-        });
+        .catch(handleStartFailure);
     } else if (isWsRequest) {
       const wsMessages = itemCopy.draft?.request?.body?.ws || itemCopy.request?.body?.ws || [];
       const wsSelectedMessageIndex = Math.max(0, wsMessages.findIndex((msg) => msg.selected));
       sendWsRequest(itemCopy, collectionCopy, environment, collectionCopy.runtimeVariables, wsSelectedMessageIndex)
         .then(resolve)
-        .catch((err) => {
-          toast.error(err.message);
-        });
+        .catch(handleStartFailure);
     } else {
-      sendNetworkRequest(itemCopy, collectionCopy, environment, collectionCopy.runtimeVariables)
+      // 单请求没有 request-queued / request-sent 事件流（那是 Runner 才有的），
+      // 所以这里乐观置位：发送按钮立刻变「取消」、响应区立刻进入加载态。
+      // cancelTokenUid 同时交给后端注册 oneshot，取消命令能真正中断这条连接。
+      const cancelTokenUid = `req-${uuid()}`;
+      const queuedPayload = { collectionUid, itemUid, requestUid, cancelTokenUid };
+      dispatch(runRequestEvent({ ...queuedPayload, type: 'request-queued' }));
+      dispatch(runRequestEvent({ ...queuedPayload, type: 'request-sent', requestSent: undefined }));
+
+      sendNetworkRequest(itemCopy, collectionCopy, environment, collectionCopy.runtimeVariables, cancelTokenUid)
         .then((response) => {
           const {
             requestSent,
@@ -713,7 +749,11 @@ export const sendRequest = (item, collectionUid) => (dispatch, getState) => {
           const request = itemCopy.draft?.request || itemCopy.request;
           const requestSent = request ? { url: request.url, method: request.method } : undefined;
 
-          if (err && err.message === 'Error invoking remote method \'send-http-request\': Error: Request cancelled') {
+          const message = getErrorMessage(err, 'Something went wrong');
+
+          // 用户点了「取消」：后端中断连接后回 CANCELLED_MESSAGE，
+          // 这里只清空响应、复位状态，不弹错误卡片。
+          if (/request cancelled/i.test(message)) {
             dispatch(
               responseReceived({
                 itemUid,
@@ -728,7 +768,7 @@ export const sendRequest = (item, collectionUid) => (dispatch, getState) => {
           const errorResponse = {
             status: 'Error',
             isError: true,
-            error: err.message ?? 'Something went wrong',
+            error: message,
             size: 0,
             duration: 0
           };
@@ -747,6 +787,16 @@ export const sendRequest = (item, collectionUid) => (dispatch, getState) => {
 };
 
 export const cancelRequest = (cancelTokenUid, item, collection) => (dispatch) => {
+  if (!cancelTokenUid) {
+    // 极端情况：句柄已复位。仍然把 UI 从「取消」拉回「发送」，别让按钮卡住
+    dispatch(
+      requestCancelled({
+        itemUid: item.uid,
+        collectionUid: collection.uid
+      })
+    );
+    return Promise.resolve();
+  }
   return cancelNetworkRequest(cancelTokenUid)
     .then(() => {
       dispatch(
@@ -845,7 +895,8 @@ export const newFolder = (folderName, directoryName, collectionUid, itemUid) => 
       parentPathname = collection.pathname;
     }
 
-    const fullName = path.join(parentPathname, directoryName);
+    // parentPathname 在文件夹里是相对集合根的，后端只认绝对路径
+    const fullName = path.join(resolveAbsolutePathname(collection.pathname, parentPathname), directoryName);
     const folderData = {
       meta: {
         name: folderName,
@@ -954,7 +1005,7 @@ export const cloneItem = (newName, newFilename, itemUid, collectionUid) => (disp
       set(item, 'root.meta.name', newName);
       set(item, 'root.meta.seq', parentFolder?.items?.length + 1);
 
-      const collectionPath = path.join(parentFolder.pathname, newFilename);
+      const collectionPath = path.join(resolveAbsolutePathname(collection.pathname, parentFolder.pathname), newFilename);
 
       const { ipcRenderer } = window;
       ipcRenderer.invoke('renderer:clone-folder', item, collectionPath, collection.pathname).then(resolve).catch(reject);
@@ -991,7 +1042,7 @@ export const cloneItem = (newName, newFilename, itemUid, collectionUid) => (disp
         .catch(reject);
     } else {
       const dirname = path.dirname(item.pathname);
-      const fullName = path.join(dirname, filename);
+      const fullName = path.join(resolveAbsolutePathname(collection.pathname, dirname), filename);
       const { ipcRenderer } = window;
       const requestItems = filter(parentItem.items, (i) => i.type !== 'folder');
       itemToSave.seq = requestItems ? requestItems.length + 1 : 1;
@@ -1065,7 +1116,8 @@ export const pasteItem = (targetCollectionUid, targetItemUid = null) => (dispatc
           set(copiedItem, 'root.meta.name', newName);
           set(copiedItem, 'root.meta.seq', (existingItems?.length ?? 0) + 1);
 
-          const fullPathname = path.join(targetParentPathname, newFilename);
+          // 粘贴到文件夹时 targetParentPathname 是相对集合根的，命令要求绝对路径
+          const fullPathname = path.join(resolveAbsolutePathname(targetCollection.pathname, targetParentPathname), newFilename);
           const { ipcRenderer } = window;
 
           await ipcRenderer.invoke('renderer:clone-folder', copiedItem, fullPathname, targetCollection.pathname);
@@ -1080,7 +1132,7 @@ export const pasteItem = (targetCollectionUid, targetItemUid = null) => (dispatc
           set(itemToSave, 'name', trim(newName));
           set(itemToSave, 'filename', trim(filename));
 
-          const fullPathname = path.join(targetParentPathname, filename);
+          const fullPathname = path.join(resolveAbsolutePathname(targetCollection.pathname, targetParentPathname), filename);
           const { ipcRenderer } = window;
           const requestItems = filter(existingItems, (i) => i.type !== 'folder');
           itemToSave.seq = requestItems ? requestItems.length + 1 : 1;
@@ -1147,12 +1199,22 @@ export const sortCollections = (payload) => (dispatch) => {
 };
 
 export const moveItem
-  = ({ targetDirname, sourcePathname }) =>
+  = ({ targetDirname, sourcePathname, targetCollectionPathname, sourceCollectionPathname }) =>
     (dispatch, getState) => {
       return new Promise((resolve, reject) => {
         const { ipcRenderer } = window;
 
-        ipcRenderer.invoke('renderer:move-item', { targetDirname, sourcePathname }).then(resolve).catch(reject);
+        // 两个集合路径都要带上：跨集合拖拽时目录名是相对「目标集合」的，
+        // 源路径也必须按「源集合」解析，否则同名文件会定位到别的集合里
+        ipcRenderer
+          .invoke('renderer:move-item', {
+            targetDirname,
+            sourcePathname,
+            targetCollectionPathname,
+            sourceCollectionPathname
+          })
+          .then(resolve)
+          .catch(reject);
       });
     };
 
@@ -1163,19 +1225,24 @@ export const handleMultipleCollectionItemsDrop
       const collection = findCollectionByUid(state.collections.collections, collectionUid);
       const { uid: targetItemUid, pathname: targetItemPathname } = targetItem;
 
-      // cache of directories by uid -> items array
+      // cache of directories by (collectionUid, uid) -> items array
+      // 必须带上集合 uid：两个集合里同名同路径的文件夹 uid 相同，
+      // 跨集合拖拽时只按 uid 缓存会把源/目标目录的条目串在一起
       const directoryCache = new Map();
-      const getDirectoryItems = (dir) => {
-        if (!directoryCache.has(dir.uid)) {
-          directoryCache.set(dir.uid, cloneDeep(dir.items));
+      const dirKey = (dir, collUid) => `${collUid || collectionUid}::${dir.uid}`;
+      const getDirectoryItems = (dir, collUid) => {
+        const key = dirKey(dir, collUid);
+        if (!directoryCache.has(key)) {
+          directoryCache.set(key, cloneDeep(dir.items));
         }
-        return directoryCache.get(dir.uid);
+        return directoryCache.get(key);
       };
 
       const isDropInside = dropType === 'inside';
       const targetDir = isDropInside ? targetItem : (findParentItemInCollection(collection, targetItemUid) || collection);
-      if (!directoryCache.has(targetDir.uid)) {
-        directoryCache.set(targetDir.uid, cloneDeep(targetDir.items || []));
+      const targetDirKey = dirKey(targetDir, collectionUid);
+      if (!directoryCache.has(targetDirKey)) {
+        directoryCache.set(targetDirKey, cloneDeep(targetDir.items || []));
       }
 
       let currentTargetItemUid = targetItemUid;
@@ -1192,7 +1259,7 @@ export const handleMultipleCollectionItemsDrop
       return new Promise(async (resolve, reject) => {
         try {
           const { ipcRenderer } = window;
-          const uidsToClose = [];
+          const uidsToCloseByCollection = new Map();
 
           // Moves the dragged item to a different directory (cross-folder or cross-collection),
           // then updates sequences in both the source and (if dropping above/below) target directory.
@@ -1203,6 +1270,7 @@ export const handleMultipleCollectionItemsDrop
             draggedItemDirectory,
             newPathname,
             sourceCollectionUid,
+            sourceCollectionPathname,
             sourceFormat,
             targetFormat,
             isCrossFormatMove,
@@ -1210,6 +1278,7 @@ export const handleMultipleCollectionItemsDrop
             currentTargetItems
           }) => {
             const newDirname = path.dirname(newPathname);
+            const targetCollectionPathname = collection?.pathname;
             let finalNewPathname = newPathname;
 
             if (isCrossFormatMove && isItemARequest(draggedItem)) {
@@ -1217,13 +1286,17 @@ export const handleMultipleCollectionItemsDrop
                 targetDirname: newDirname,
                 sourcePathname: draggedItemPathname,
                 sourceFormat,
-                targetFormat
+                targetFormat,
+                targetCollectionPathname,
+                sourceCollectionPathname
               });
               finalNewPathname = result.newPathname;
             } else {
               const result = await dispatch(moveItem({
                 targetDirname: newDirname,
-                sourcePathname: draggedItemPathname
+                sourcePathname: draggedItemPathname,
+                targetCollectionPathname,
+                sourceCollectionPathname
               }));
               // Reconcile to the path electron actually used (it may have suffixed
               // the name to resolve a collision), so the optimistic node is correct.
@@ -1240,7 +1313,7 @@ export const handleMultipleCollectionItemsDrop
                 items: currentSourceItemsWithoutDraggedItem
               });
 
-              directoryCache.set(draggedItemDirectory.uid, currentSourceItemsWithoutDraggedItem);
+              directoryCache.set(dirKey(draggedItemDirectory, sourceCollectionUid || collectionUid), currentSourceItemsWithoutDraggedItem);
 
               if (reorderedSourceItems?.length) {
                 trackResequence(sourceCollectionUid || collectionUid, reorderedSourceItems);
@@ -1267,7 +1340,7 @@ export const handleMultipleCollectionItemsDrop
                 const item = newTargetItems.find((i) => i.uid === reordered.uid);
                 if (item) item.seq = reordered.seq;
               });
-              directoryCache.set(targetDir.uid, newTargetItems);
+              directoryCache.set(targetDirKey, newTargetItems);
 
               if (reorderedTargetItems?.length) {
                 trackResequence(collectionUid, reorderedTargetItems);
@@ -1291,7 +1364,7 @@ export const handleMultipleCollectionItemsDrop
               if (item) item.seq = reordered.seq;
             });
 
-            directoryCache.set(targetDir.uid, currentTargetItems);
+            directoryCache.set(targetDirKey, currentTargetItems);
 
             if (reorderedItems?.length) {
               trackResequence(collectionUid, reorderedItems);
@@ -1322,7 +1395,9 @@ export const handleMultipleCollectionItemsDrop
             });
 
             if (!newPathname) continue;
-            if (isPathOrDescendant(targetItemPathname, draggedItemPathname)) continue;
+            // 「不能把文件夹拖进自己的子孙」这条只在同一集合内成立。不同集合里同名同相对路径
+            // 的条目 pathname 完全相同（uid 也是同一个），跨集合这样比会把合法拖拽静默吞掉。
+            if (!isCrossCollectionMove && isPathOrDescendant(targetItemPathname, draggedItemPathname)) continue;
             if (isCrossFormatMove && isItemAFolder(draggedItem)) {
               toast.error('Moving folders between collections with different formats is not supported');
               continue;
@@ -1335,10 +1410,11 @@ export const handleMultipleCollectionItemsDrop
               continue;
             }
 
-            const currentSourceItems = getDirectoryItems(draggedItemDirectory);
-            const currentTargetItems = directoryCache.get(targetDir.uid) || [];
+            const currentSourceItems = getDirectoryItems(draggedItemDirectory, sourceCollectionUid || collectionUid);
+            const currentTargetItems = directoryCache.get(targetDirKey) || [];
 
-            if (newPathname !== draggedItemPathname) {
+            // 跨集合时即使相对路径恰好相同也必须真的搬文件（两边根目录不同）
+            if (isCrossCollectionMove || newPathname !== draggedItemPathname) {
               await handleMoveToNewLocation({
                 draggedItem,
                 draggedItemUid,
@@ -1346,6 +1422,7 @@ export const handleMultipleCollectionItemsDrop
                 draggedItemDirectory,
                 newPathname,
                 sourceCollectionUid,
+                sourceCollectionPathname: sourceCollection?.pathname,
                 sourceFormat,
                 targetFormat,
                 isCrossFormatMove,
@@ -1361,7 +1438,19 @@ export const handleMultipleCollectionItemsDrop
             }
 
             if (isCrossCollectionMove) {
-              uidsToClose.push(draggedItemUid);
+              // 跨集合搬走的子树在原集合里已经不存在，整棵子树的标签页一起关掉，
+              // 只关根节点会留下指向已消失文件的请求页。
+              // 按源集合分组：uid 由集合内相对路径派生，不同集合里的同名同路径条目会撞车，
+              // 不限定集合会误关目标集合里的正常标签页。
+              const trackClose = (collUid, uid) => {
+                const key = collUid || collectionUid;
+                if (!uidsToCloseByCollection.has(key)) uidsToCloseByCollection.set(key, new Set());
+                uidsToCloseByCollection.get(key).add(uid);
+              };
+              trackClose(sourceCollectionUid, draggedItemUid);
+              if (isItemAFolder(draggedItem) && draggedItem.items?.length) {
+                recursivelyGetAllItemUids(draggedItem.items).forEach((uid) => trackClose(sourceCollectionUid, uid));
+              }
             }
           }
 
@@ -1372,8 +1461,10 @@ export const handleMultipleCollectionItemsDrop
             }
           }
 
-          if (uidsToClose.length > 0) {
-            dispatch(closeTabs({ tabUids: uidsToClose }));
+          for (const [collUid, uids] of uidsToCloseByCollection.entries()) {
+            if (uids.size > 0) {
+              dispatch(closeTabs({ tabUids: Array.from(uids), collectionUid: collUid }));
+            }
           }
 
           resolve();
@@ -1545,7 +1636,7 @@ export const newHttpRequest = (options) => (dispatch, getState) => {
       if (currentItem) {
         const items = filter(currentItem.items, (i) => isItemAFolder(i) || isItemARequest(i));
         item.seq = items.length + 1;
-        const fullName = path.join(currentItem.pathname, resolvedFilename);
+        const fullName = path.join(resolveAbsolutePathname(collection.pathname, currentItem.pathname), resolvedFilename);
         const { ipcRenderer } = window;
         ipcRenderer
           .invoke('renderer:new-request', fullName, item)
@@ -1656,7 +1747,7 @@ export const newGrpcRequest = (params) => (dispatch, getState) => {
 
       const items = filter(parentItem.items, (i) => isItemAFolder(i) || isItemARequest(i));
       item.seq = items.length + 1;
-      const fullName = path.join(parentItem.pathname, resolvedFilename);
+      const fullName = path.join(resolveAbsolutePathname(collection.pathname, parentItem.pathname), resolvedFilename);
       const { ipcRenderer } = window;
       ipcRenderer
         .invoke('renderer:new-request', fullName, item)
@@ -1764,7 +1855,7 @@ export const newWsRequest = (params) => (dispatch, getState) => {
 
       const items = filter(parentItem.items, (i) => isItemAFolder(i) || isItemARequest(i));
       item.seq = items.length + 1;
-      const fullName = path.join(parentItem.pathname, resolvedFilename);
+      const fullName = path.join(resolveAbsolutePathname(collection.pathname, parentItem.pathname), resolvedFilename);
       const { ipcRenderer } = window;
       ipcRenderer
         .invoke('renderer:new-request', fullName, item)
@@ -1959,7 +2050,7 @@ export const newApp = (params) => (dispatch, getState) => {
     );
     item.seq = orderableSiblings.length + 1;
 
-    const fullName = path.join(parentPath, resolvedFilename);
+    const fullName = path.join(resolveAbsolutePathname(collection.pathname, parentPath), resolvedFilename);
     const { ipcRenderer } = window;
 
     ipcRenderer
@@ -3825,7 +3916,7 @@ export const ensureActiveTabInCurrentWorkspace = () => (dispatch, getState) => {
  * openapi-sync tab that's about to close — collected BEFORE the close so we can
  * still read the closing tabs' collectionUids from state.
  */
-export const closeTabs = ({ tabUids }) => async (dispatch, getState) => {
+export const closeTabs = ({ tabUids, collectionUid }) => async (dispatch, getState) => {
   const { ipcRenderer } = window;
   const state = getState();
   const collections = state.collections.collections;
@@ -3854,7 +3945,7 @@ export const closeTabs = ({ tabUids }) => async (dispatch, getState) => {
     .map((t) => t.collectionUid);
 
   // Close the tabs first
-  await dispatch(_closeTabs({ tabUids }));
+  await dispatch(_closeTabs({ tabUids, ...(collectionUid ? { collectionUid } : {}) }));
 
   // Clear persisted scope AFTER unmount — otherwise useTrackScroll's cleanup flush
   // would rewrite scroll position to localStorage right after we cleared it.

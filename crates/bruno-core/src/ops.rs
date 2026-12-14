@@ -449,7 +449,21 @@ pub fn move_item(target_dir: &str, source: &str) -> Result<J, String> {
             dest = unique_path(&dest);
         }
     }
-    std::fs::rename(&src, &dest).map_err(|e| format!("移动失败：{e}"))?;
+    // rename 只在同一个卷内可靠：跨集合拖拽可能落在另一个盘符上，
+    // 此时 Windows 会报 EXDEV/os error 17，退化为「复制 + 删除源」。
+    if let Err(err) = std::fs::rename(&src, &dest) {
+        if src.is_dir() {
+            copy_tree(&src, &dest, false)
+                .map_err(|e| format!("移动失败：{err}；复制到目标目录也失败：{e}"))?;
+            std::fs::remove_dir_all(&src)
+                .map_err(|e| format!("移动失败：{err}；清理源目录失败：{e}"))?;
+        } else {
+            std::fs::copy(&src, &dest)
+                .map_err(|e| format!("移动失败：{err}；复制到目标目录也失败：{e}"))?;
+            std::fs::remove_file(&src)
+                .map_err(|e| format!("移动失败：{err}；清理源文件失败：{e}"))?;
+        }
+    }
     Ok(json!({ "newPathname": to_slash(&dest) }))
 }
 

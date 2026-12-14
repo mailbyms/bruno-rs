@@ -383,6 +383,7 @@ pub async fn send_http_request(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     input: SendRequestInput,
+    cancel_token_uid: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let mut input = input;
     // OAuth2：先用缓存 / 交互式授权把 token 备好（必须在合并 draft 之后读认证配置）
@@ -397,9 +398,48 @@ pub async fn send_http_request(
             options.oauth2_token = Some(token);
         }
     }
-    let response = execute_request(input)
-        .await
-        .map_err(|e| format!("{e}"))?;
+    // 单请求取消：注册一个 oneshot，取消命令 fire 后 select 立即放弃请求 future
+    // （drop 掉 reqwest 的 future 即断开连接），前端据此从「取消」回到「发送」。
+    let cancel_token = cancel_token_uid.unwrap_or_default();
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    if cancel_token.is_empty() {
+        // 没有取消句柄时保留 tx，让 rx 永远 pending
+        let _keep = tx;
+        let response = execute_request(input)
+            .await
+            .map_err(|e| format!("{e}"))?;
+        return finish_response(&app, &state, response);
+    }
+
+    state
+        .inflight_cancel
+        .lock()
+        .unwrap()
+        .insert(cancel_token.clone(), tx);
+
+    let result = tokio::select! {
+        res = execute_request(input) => {
+            state.inflight_cancel.lock().unwrap().remove(&cancel_token);
+            res.map_err(|e| format!("{e}"))?
+        }
+        _ = rx => {
+            state.inflight_cancel.lock().unwrap().remove(&cancel_token);
+            return Err(CANCELLED_MESSAGE.to_string());
+        }
+    };
+
+    finish_response(&app, &state, result)
+}
+
+/// 单请求被用户取消时回给前端的错误文案（前端按它识别「取消」而非「失败」）
+pub const CANCELLED_MESSAGE: &str = "Request cancelled";
+
+/// 收尾：Set-Cookie 写回 jar + 回推 Cookies 面板，再把响应序列化给前端
+fn finish_response(
+    app: &tauri::AppHandle,
+    state: &State<'_, AppState>,
+    response: bruno_core::ExecutedResponse,
+) -> Result<serde_json::Value, String> {
     if !response.set_cookies.is_empty() {
         let url = response
             .request_sent
@@ -587,11 +627,14 @@ pub fn mount_workspace_scratch(
 
 #[tauri::command]
 pub fn cancel_http_request(state: State<'_, AppState>, cancel_token_uid: String) -> Result<(), String> {
-    // Runner 的取消 token 以 runner- 开头；单请求的中断暂不支持（请求很快返回）
+    // Runner 的取消 token 以 runner- 开头，走全局标志；单请求走 per-request oneshot
     if cancel_token_uid.starts_with("runner-") {
         state
             .runner_cancel
             .store(true, std::sync::atomic::Ordering::SeqCst);
+    } else if let Some(tx) = state.inflight_cancel.lock().unwrap().remove(&cancel_token_uid) {
+        // 收到信号后 select 分支会放弃请求 future，reqwest 连接随之关闭
+        let _ = tx.send(());
     }
     Ok(())
 }

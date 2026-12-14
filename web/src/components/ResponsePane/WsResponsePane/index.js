@@ -92,15 +92,7 @@ const WSResponsePane = ({ item, collection }) => {
     }
   };
 
-  if (isLoading && !item.response) {
-    return (
-      <StyledWrapper className="flex flex-col h-full relative">
-        <Overlay item={item} collection={collection} />
-      </StyledWrapper>
-    );
-  }
-
-  if (!item.response && !requestTimeline?.length) {
+  if (!isLoading && !item.response && !requestTimeline?.length) {
     return (
       <HeightBoundContainer>
         <Placeholder />
@@ -151,8 +143,9 @@ const WSResponsePane = ({ item, collection }) => {
         />
       </div>
       <section className="flex flex-col flex-grow px-4 h-0 mt-4">
-        {isLoading ? <Overlay item={item} collection={collection} /> : null}
-        {!item?.response ? (
+        {isLoading ? (
+          <Overlay item={item} collection={collection} />
+        ) : !item?.response ? (
           focusedTab?.responsePaneTab === 'timeline' && requestTimeline?.length ? (
             <Timeline collection={collection} item={item} activeTabUid={activeTabUid} />
           ) : null

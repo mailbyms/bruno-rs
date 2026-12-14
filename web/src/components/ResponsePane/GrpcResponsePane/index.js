@@ -130,15 +130,7 @@ const GrpcResponsePane = ({ item, collection }) => {
     </div>
   ) : null;
 
-  if (isLoading && !item.response) {
-    return (
-      <StyledWrapper className="flex flex-col h-full relative">
-        <Overlay item={item} collection={collection} />
-      </StyledWrapper>
-    );
-  }
-
-  if (!item.response && !requestTimeline?.length && !hasTestResults) {
+  if (!isLoading && !item.response && !requestTimeline?.length && !hasTestResults) {
     return (
       <HeightBoundContainer>
         {standaloneAlerts}
@@ -190,19 +182,24 @@ const GrpcResponsePane = ({ item, collection }) => {
         />
       </div>
       <section className="response-pane-content">
-        {isLoading ? <Overlay item={item} collection={collection} /> : null}
-        {alertsSection}
-        <div className={classnames('response-tab-content', { hidden: responsePaneErrors.isCardFullPane })}>
-          {!item?.response ? (
-            focusedTab?.responsePaneTab === 'timeline' && requestTimeline?.length ? (
-              <Timeline collection={collection} item={item} activeTabUid={activeTabUid} />
-            ) : focusedTab?.responsePaneTab === 'tests' ? (
-              <GrpcTestResults key={item.uid} item={item} sections={testSections} />
-            ) : null
-          ) : (
-            <>{getTabPanel(focusedTab.responsePaneTab)}</>
-          )}
-        </div>
+        {isLoading ? (
+          <Overlay item={item} collection={collection} />
+        ) : (
+          <>
+            {alertsSection}
+            <div className={classnames('response-tab-content', { hidden: responsePaneErrors.isCardFullPane })}>
+              {!item?.response ? (
+                focusedTab?.responsePaneTab === 'timeline' && requestTimeline?.length ? (
+                  <Timeline collection={collection} item={item} activeTabUid={activeTabUid} />
+                ) : focusedTab?.responsePaneTab === 'tests' ? (
+                  <GrpcTestResults key={item.uid} item={item} sections={testSections} />
+                ) : null
+              ) : (
+                <>{getTabPanel(focusedTab.responsePaneTab)}</>
+              )}
+            </div>
+          </>
+        )}
       </section>
     </StyledWrapper>
   );

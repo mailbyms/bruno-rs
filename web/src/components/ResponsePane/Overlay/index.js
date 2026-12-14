@@ -1,37 +1,24 @@
 import React from 'react';
-import { IconRefresh } from '@tabler/icons';
-import { useDispatch, useSelector } from 'react-redux';
-import { cancelRequest } from 'providers/ReduxStore/slices/collections/actions';
-import StopWatch from '../../StopWatch';
 import StyledWrapper from './StyledWrapper';
-import Button from 'ui/Button/index';
 
-const ResponseLoadingOverlay = ({ item, collection }) => {
-  const dispatch = useDispatch();
-  const preferences = useSelector((state) => state.app.preferences);
-  const isVerticalLayout = preferences?.layout?.responsePaneOrientation === 'vertical';
-
-  const handleCancelRequest = () => {
-    dispatch(cancelRequest(item.cancelTokenUid, item, collection));
-  };
+/**
+ * 发送中的响应区占位视图（对齐 Postman 的体感）：
+ *   - 顶部一条从左到右循环的跑马灯进展条；
+ *   - 正文只显示「正在发送请求…」，旧响应已被清空；
+ *   - 取消入口统一放在请求 URL 行的发送按钮上（按钮此时变成「取消」）。
+ */
+const ResponseLoadingOverlay = ({ item }) => {
+  const isQueued = item?.requestState === 'queued';
 
   return (
-    <StyledWrapper className={`w-full ${isVerticalLayout ? 'vertical-layout' : ''}`}>
+    <StyledWrapper className="w-full" data-testid="response-loading-overlay">
+      <div className="progress-track" role="progressbar" aria-label="Sending request" aria-live="polite">
+        <div className="progress-bar" />
+      </div>
       <div className="overlay">
-        <div style={{ marginBottom: 15, fontSize: 26 }}>
-          <div style={{ display: 'inline-block', fontSize: 20, marginLeft: 5, marginRight: 5 }}>
-            <StopWatch startTime={item?.requestStartTime} />
-          </div>
+        <div className="loading-text" data-testid="response-loading-text">
+          {isQueued ? 'Queued...' : 'Sending request...'}
         </div>
-        <IconRefresh size={24} className="loading-icon" />
-        <Button
-          color="secondary"
-          size="sm"
-          onClick={handleCancelRequest}
-          className="mt-4"
-        >
-          Cancel Request
-        </Button>
       </div>
     </StyledWrapper>
   );

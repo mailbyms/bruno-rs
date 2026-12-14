@@ -436,12 +436,17 @@ export const tabsSlice = createSlice({
     closeTabs: (state, action) => {
       const activeTab = find(state.tabs, (t) => t.uid === state.activeTabUid);
       const tabUids = action.payload.tabUids || [];
+      // 可选的 collectionUid 限定：item uid 由集合内的相对路径派生，
+      // 不同集合里同名同路径的条目 uid 会撞车，跨集合同步关闭时必须限定集合
+      const { collectionUid: onlyCollectionUid } = action.payload;
+      const shouldClose = (t) =>
+        tabUids.includes(t.uid) && (!onlyCollectionUid || t.collectionUid === onlyCollectionUid);
 
       // Push closed tabs onto the recently closed stack (LIFO)
       // Exclude transient requests — they have no persisted file and can't be reopened
       // reopenable: false marks tabs closed because what they showed is gone
       const closedTabs = action.payload.reopenable === false ? [] : state.tabs.filter((t) =>
-        tabUids.includes(t.uid) && !NON_CLOSABLE_TAB_TYPES.includes(t.type) && !t.isTransient
+        shouldClose(t) && !NON_CLOSABLE_TAB_TYPES.includes(t.type) && !t.isTransient
       );
       if (closedTabs.length > 0) {
         state.recentlyClosedTabs.push(...closedTabs);
@@ -452,7 +457,7 @@ export const tabsSlice = createSlice({
       }
 
       state.tabs = filter(state.tabs, (t) =>
-        !tabUids.includes(t.uid) || NON_CLOSABLE_TAB_TYPES.includes(t.type)
+        !shouldClose(t) || NON_CLOSABLE_TAB_TYPES.includes(t.type)
       );
 
       if (activeTab && state.tabs.length) {

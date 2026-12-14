@@ -1,34 +1,76 @@
-import styled from 'styled-components';
+import styled, { keyframes } from 'styled-components';
+import { rgba } from 'polished';
+
+// 从左到右无限巡回：条带自身宽度 35%，位移到「完全移出右侧」
+const marquee = keyframes`
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(286%);
+  }
+`;
+
+const getAccent = (props) => props.theme?.button2?.color?.primary?.bg || props.theme?.primary?.solid || props.theme?.brand || '#e07b39';
 
 const StyledWrapper = styled.div`
-  position: absolute;
-  height: 100%;
-  width: calc(100% - 0.75rem);
-  z-index: 1;
-  background-color: ${(props) => props.theme.requestTabPanel.responseOverlayBg};
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
 
-  div.overlay {
-    height: 100%;
-    z-index: 9;
+  .progress-track {
+    position: relative;
+    flex: 0 0 auto;
+    height: 3px;
+    width: 100%;
+    overflow: hidden;
+    border-radius: 999px;
+    background-color: ${(props) => rgba(getAccent(props), 0.14)};
+  }
+
+  .progress-bar {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: 35%;
+    border-radius: 999px;
+    background: linear-gradient(
+      90deg,
+      ${(props) => rgba(getAccent(props), 0)} 0%,
+      ${(props) => getAccent(props)} 50%,
+      ${(props) => rgba(getAccent(props), 0)} 100%
+    );
+    animation: ${marquee} 1.25s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+    will-change: transform;
+  }
+
+  .overlay {
+    flex: 1 1 auto;
+    min-height: 0;
     display: flex;
     flex-direction: column;
     align-items: center;
-    padding-top: 20%;
+    justify-content: center;
     overflow: hidden;
     text-align: center;
-
-    .loading-icon {
-      transform: scaleY(-1);
-      animation: rotateCounterClockwise 1s linear infinite;
-    }
+    padding: 1rem;
   }
 
-  // spinner and request time content looks better centered vertically in vertical layout
-  // while in horizontal layout, it looks better when the content is aligned to the top
-  &.vertical-layout {
-    div.overlay {
-      justify-content: center;
-      padding: 1rem;
+  .loading-text {
+    color: ${(props) => props.theme.text};
+    opacity: 0.72;
+    font-size: ${(props) => props.theme.font?.size?.sm || '0.8125rem'};
+    letter-spacing: 0.01em;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .progress-bar {
+      animation-duration: 4s;
     }
   }
 `;

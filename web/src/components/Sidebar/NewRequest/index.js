@@ -3,6 +3,7 @@ import get from 'lodash/get';
 import { useFormik } from 'formik';
 import * as Yup from 'yup';
 import toast from 'react-hot-toast';
+import { getErrorMessage } from 'utils/common/error';
 import path from 'utils/common/path';
 import { uuid } from 'utils/common';
 import Modal from 'components/Modal';
@@ -166,7 +167,7 @@ const NewRequest = ({ collectionUid, item, isEphemeral, onClose }) => {
             toast.success('New request created!');
             onClose();
           })
-          .catch((err) => toast.error(err ? err.message : 'An error occurred while adding the request'));
+          .catch((err) => toast.error(getErrorMessage(err, 'An error occurred while adding the request')));
 
         // will need to handle import from grpcurl command when we support it, now it is just for creating new requests
       } else if (isWsRequest) {
@@ -183,7 +184,7 @@ const NewRequest = ({ collectionUid, item, isEphemeral, onClose }) => {
             toast.success('New request created!');
             onClose();
           })
-          .catch((err) => toast.error(err ? err.message : 'An error occurred while adding the request'));
+          .catch((err) => toast.error(getErrorMessage(err, 'An error occurred while adding the request')));
       } else if (isEphemeral) {
         const uid = uuid();
         dispatch(
@@ -207,7 +208,7 @@ const NewRequest = ({ collectionUid, item, isEphemeral, onClose }) => {
             );
             onClose();
           })
-          .catch((err) => toast.error(err ? err.message : 'An error occurred while adding the request'));
+          .catch((err) => toast.error(getErrorMessage(err, 'An error occurred while adding the request')));
       } else if (values.requestType === 'from-curl') {
         const request = getRequestFromCurlCommand(values.curlCommand, curlRequestTypeDetected);
         const settings = { encodeUrl: false, forwardAuthorizationHeader: false };
@@ -231,7 +232,7 @@ const NewRequest = ({ collectionUid, item, isEphemeral, onClose }) => {
             toast.success('New request created!');
             onClose();
           })
-          .catch((err) => toast.error(err ? err.message : 'An error occurred while adding the request'));
+          .catch((err) => toast.error(getErrorMessage(err, 'An error occurred while adding the request')));
       } else {
         dispatch(
           newHttpRequest({
@@ -248,7 +249,7 @@ const NewRequest = ({ collectionUid, item, isEphemeral, onClose }) => {
             toast.success('New request created!');
             onClose();
           })
-          .catch((err) => toast.error(err ? err.message : 'An error occurred while adding the request'));
+          .catch((err) => toast.error(getErrorMessage(err, 'An error occurred while adding the request')));
       }
     }
   });

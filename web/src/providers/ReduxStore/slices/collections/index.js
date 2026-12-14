@@ -682,6 +682,8 @@ export const collectionsSlice = createSlice({
           }
           item.cancelTokenUid = null;
           item.requestStartTime = null;
+          // 取消后立刻让发送按钮从「取消」回到「发送」，不再等后端补发 responseReceived
+          item.requestState = null;
         }
       }
     },
@@ -693,7 +695,8 @@ export const collectionsSlice = createSlice({
         if (item) {
           item.requestState = 'received';
           item.response = action.payload.response;
-          item.cancelTokenUid = item.response.stream?.running ? item.cancelTokenUid : null;
+          // 取消/被拒时 response 会是 null（流式响应用 stream.running 判断），必须空安全
+          item.cancelTokenUid = item.response?.stream?.running ? item.cancelTokenUid : null;
           item.requestStartTime = null;
 
           // bruno-rs：断言/脚本结果不是 response 的一部分，单独挂到 item 上

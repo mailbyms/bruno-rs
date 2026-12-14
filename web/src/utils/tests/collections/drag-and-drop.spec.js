@@ -238,6 +238,22 @@ describe('canCollectionItemBeDropped', () => {
 
     expect(result).toBe(true);
   });
+
+  it('allows dropping onto a same-relative-path item of another collection (uids collide)', () => {
+    // uid 由集合内相对路径派生：两个集合里同名同路径的条目 uid 相同，
+    // 但所属集合不同，所以不能当成「拖到自身上」而被拒
+    const targetItem = { ...draggedRequest };
+
+    const result = canCollectionItemBeDropped({
+      draggedItem: { ...draggedRequest, sourceCollectionUid: 'other-collection' },
+      targetItem,
+      dropType: 'above',
+      collectionUid: 'collection-1',
+      collectionPathname
+    });
+
+    expect(result).toBe(true);
+  });
 });
 
 describe('getReorderedItemsInTargetDirectory', () => {

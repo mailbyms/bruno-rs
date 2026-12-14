@@ -57,6 +57,39 @@ fn reload_and_emit(app: &tauri::AppHandle, state: &AppState, collection_pathname
     }
 }
 
+/// 集合是否已挂载：`path_to_uid` 的键是挂载时的规范路径（正斜杠）
+fn mounted_uid_for(state: &AppState, path: &str) -> Option<String> {
+    let key = ops::to_slash(&ops::to_path(path)).replace('\\', "/");
+    let map = state.path_to_uid.lock().unwrap();
+    if let Some(uid) = map.get(&key) {
+        return Some(uid.clone());
+    }
+    map.iter()
+        .find(|(k, _)| k.replace('\\', "/").eq_ignore_ascii_case(&key))
+        .map(|(_, v)| v.clone())
+}
+
+/// 只刷新已挂载的集合。
+///
+/// 跨集合拖拽会碰到「目标集合还没挂载」的情况：此时 reload 会按磁盘重新生成一个
+/// 前端不认识的 uid 并推给前端，侧边栏就会多出一个重复集合。未挂载的集合本来就
+/// 没有前端状态，等它首次 mount 时自然会读到刚移动过来的文件。
+fn reload_and_emit_if_mounted(app: &tauri::AppHandle, state: &AppState, collection_pathname: &str) {
+    if mounted_uid_for(state, collection_pathname).is_some() {
+        reload_and_emit(app, state, collection_pathname);
+    }
+}
+
+/// 两个路径是否指向同一目录（大小写、分隔符、非法字符差异都算同一个）
+fn same_directory(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => ops::to_slash(a)
+            .replace('\\', "/")
+            .eq_ignore_ascii_case(&ops::to_slash(b).replace('\\', "/")),
+    }
+}
+
 #[tauri::command]
 pub fn new_request(
     app: tauri::AppHandle,
@@ -119,18 +152,30 @@ pub fn move_item(
     state: State<'_, AppState>,
     target_dirname: String,
     source_pathname: String,
+    target_collection_pathname: Option<String>,
+    source_collection_pathname: Option<String>,
 ) -> Result<J, String> {
-    let src = abs_for(&state, &source_pathname, None)?;
+    let src = abs_for(&state, &source_pathname, source_collection_pathname.as_deref())?;
+    let source_root = collection_root_for(&state, &ops::to_slash(&src))?;
+    // 跨集合拖拽时 target_dirname 是相对「目标集合根」的目录，必须按目标集合解析；
+    // 老调用只传两个参数，退回源集合根，保持原行为。
+    let target_root = target_collection_pathname
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(ops::to_path)
+        .unwrap_or_else(|| source_root.clone());
     let target_dir = if ops::to_path(&target_dirname).is_absolute() {
         ops::to_path(&target_dirname)
     } else {
-        // targetDirname 是相对集合根的目录：用集合根拼
-        let root = collection_root_for(&state, &ops::to_slash(&src))?;
-        root.join(ops::to_path(&target_dirname))
+        target_root.join(ops::to_path(&target_dirname))
     };
     let result = ops::move_item(&ops::to_slash(&target_dir), &ops::to_slash(&src))?;
-    if let Some(root) = collection_root_for(&state, &ops::to_slash(&src)).ok() {
-        reload_and_emit(&app, &state, &ops::to_slash(&root));
+
+    // 源集合一定已挂载（文件就是从它里面拖出来的），目标集合可能还没挂载
+    reload_and_emit(&app, &state, &ops::to_slash(&source_root));
+    if !same_directory(&source_root, &target_root) {
+        reload_and_emit_if_mounted(&app, &state, &ops::to_slash(&target_root));
     }
     Ok(result)
 }

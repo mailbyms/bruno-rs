@@ -1,6 +1,7 @@
 import React, { useRef, useEffect, useState, forwardRef } from 'react';
 import { useFormik } from 'formik';
 import toast from 'react-hot-toast';
+import { getErrorMessage } from 'utils/common/error';
 import * as Yup from 'yup';
 import Portal from 'components/Portal';
 import Modal from 'components/Modal';
@@ -58,7 +59,7 @@ const NewFolder = ({ collectionUid, item, onClose }) => {
           toast.success('New folder created!');
           onClose();
         })
-        .catch((err) => toast.error(err ? err.message : 'An error occurred while adding the folder'));
+        .catch((err) => toast.error(getErrorMessage(err, 'An error occurred while adding the folder')));
     }
   });
 

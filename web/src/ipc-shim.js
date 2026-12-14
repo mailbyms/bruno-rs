@@ -93,7 +93,10 @@ const COMMAND_MAP = {
   },
   'send-http-request': {
     cmd: 'send_http_request',
-    args: (a) => ({ input: { item: a[0], collection: a[1], environment: a[2], variables: a[3] } })
+    args: (a) => ({
+      input: { item: a[0], collection: a[1], environment: a[2], variables: a[3] },
+      cancelTokenUid: a[4] ?? null
+    })
   },
   'cancel-http-request': { cmd: 'cancel_http_request', args: (a) => ({ cancelTokenUid: a[0] }) },
   'renderer:get-recent-collections': { cmd: 'get_recent_collections', args: () => ({}) },
@@ -143,7 +146,23 @@ const COMMAND_MAP = {
   },
   'renderer:move-item': {
     cmd: 'move_item',
-    args: (a) => ({ targetDirname: a[0]?.targetDirname, sourcePathname: a[0]?.sourcePathname })
+    args: (a) => ({
+      targetDirname: a[0]?.targetDirname,
+      sourcePathname: a[0]?.sourcePathname,
+      targetCollectionPathname: a[0]?.targetCollectionPathname ?? null,
+      sourceCollectionPathname: a[0]?.sourceCollectionPathname ?? null
+    })
+  },
+  // 跨格式移动：本实现只读写 opencollection yml，两个集合的磁盘格式必然一致，
+  // 因此直接走普通移动（不实现 .bru <-> .yml 转换）
+  'renderer:move-item-cross-format': {
+    cmd: 'move_item',
+    args: (a) => ({
+      targetDirname: a[0]?.targetDirname,
+      sourcePathname: a[0]?.sourcePathname,
+      targetCollectionPathname: a[0]?.targetCollectionPathname ?? null,
+      sourceCollectionPathname: a[0]?.sourceCollectionPathname ?? null
+    })
   },
   'renderer:rename-item-name': {
     cmd: 'rename_item_name',

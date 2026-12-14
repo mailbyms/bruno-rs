@@ -1688,7 +1688,10 @@ export const canCollectionItemBeDropped = ({
   const { uid: targetItemUid, pathname: targetItemPathname } = targetItem;
   const { uid: draggedItemUid, pathname: draggedItemPathname, sourceCollectionUid } = draggedItem;
 
-  if (draggedItemUid === targetItemUid) return false;
+  // uid 由集合内相对路径派生，两个集合里同名同路径的条目 uid 会相同，
+  // 所以「拖到自身上」必须同时比较所属集合
+  const isSameItem = draggedItemUid === targetItemUid && (!sourceCollectionUid || sourceCollectionUid === collectionUid);
+  if (isSameItem) return false;
 
   if (sourceCollectionUid !== collectionUid) {
     return true;

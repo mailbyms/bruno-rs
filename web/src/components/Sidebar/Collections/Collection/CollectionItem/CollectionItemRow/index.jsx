@@ -210,6 +210,11 @@ const CollectionItemRow = ({
     });
   };
 
+  // uid 由「集合内相对路径」派生，不同集合里同名同路径的条目 uid 相同；
+  // 判断「拖到自己身上」必须同时比较所属集合，否则跨集合拖拽会被自己挡住
+  const isDraggingItself = (dragged) =>
+    dragged.uid === item.uid && (!dragged.sourceCollectionUid || dragged.sourceCollectionUid === collectionUid);
+
   const canAnyItemBeDropped = ({ draggedItem, targetItem, dropType }) => {
     const items = draggedItem.multiSelectedItems?.length > 0 ? draggedItem.multiSelectedItems : [draggedItem];
     return items.some((i) => canItemBeDropped({ draggedItem: i, targetItem, dropType }));
@@ -218,10 +223,7 @@ const CollectionItemRow = ({
   const [{ isOver, canDrop }, drop] = useDrop({
     accept: 'collection-item',
     hover: (draggedItem, monitor) => {
-      const { uid: targetItemUid } = item;
-      const { uid: draggedItemUid } = draggedItem;
-
-      if (draggedItemUid === targetItemUid) return;
+      if (isDraggingItself(draggedItem)) return;
 
       const dropType = resolveDropFromMonitor(monitor);
       if (!dropType) {
@@ -234,10 +236,7 @@ const CollectionItemRow = ({
       setDropType(_canItemBeDropped ? dropType : null);
     },
     drop: async (draggedItem, monitor) => {
-      const { uid: targetItemUid } = item;
-      const { uid: draggedItemUid } = draggedItem;
-
-      if (draggedItemUid === targetItemUid) return;
+      if (isDraggingItself(draggedItem)) return;
 
       const dropType = resolveDropFromMonitor(monitor);
       if (!dropType) return;
@@ -255,7 +254,7 @@ const CollectionItemRow = ({
 
       // Filter out items that can't be dropped on this target
       const validDraggedItems = draggedItems.filter((dragged) => {
-        if (dragged.uid === targetItemUid) return false;
+        if (isDraggingItself(dragged)) return false;
         return canItemBeDropped({ draggedItem: dragged, targetItem: item, dropType });
       });
 
@@ -275,7 +274,7 @@ const CollectionItemRow = ({
       setDropType(null);
     },
     canDrop: (draggedItem, monitor) => {
-      if (draggedItem.uid === item.uid) return false;
+      if (isDraggingItself(draggedItem)) return false;
 
       const dropType = resolveDropFromMonitor(monitor);
       if (!dropType) return false;
