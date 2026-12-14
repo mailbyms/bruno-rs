@@ -6,6 +6,9 @@ compile_error!(
 
 mod commands;
 mod hubs;
+// 原生菜单栏只在 macOS 挂载（Windows / Linux 由前端 AppTitleBar 自绘），
+// 但模块本身保持编译：menu.rs 里未使用的常量和 use 会在该模块内 allow(dead_code)，
+// 这样 macOS 专属代码在 Windows 上仍能通过类型检查，不会悄悄过期。
 mod menu;
 mod oauth2;
 mod oauth2_store;

@@ -5,6 +5,12 @@
 //! 原生菜单构建一份对等的菜单（文件 / 编辑 / 视图 / 帮助 + 应用子菜单），
 //! 自定义项通过事件回推给前端执行，系统级项（撤销、粘贴、全屏等）交给
 //! `PredefinedMenuItem`，由 AppKit 直接处理。
+//!
+//! 本模块在非 macOS 平台也会编译（保证 macOS 代码不被 Windows 开发机遗漏），
+//! 只是没有调用点：`build_macos_menu` / `handle_menu_event` 只在 macOS 挂载，
+//! 因此统一在这些项上报 dead_code，而不是让它们变成一片 warning。
+
+#![cfg_attr(not(target_os = "macos"), allow(dead_code, unused_imports))]
 
 use tauri::menu::{AboutMetadata, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Runtime};
@@ -20,8 +26,8 @@ pub const ACTION_REPOSITORY: &str = "repository";
 
 const REPOSITORY_URL: &str = "https://github.com/mailbyms/bruno-rs";
 
-/// 构建 macOS 菜单。仅在 macOS 下编译（其他平台由前端自绘）。
-#[cfg(target_os = "macos")]
+/// 构建 macOS 菜单。只有 macOS 会调用它（其他平台由前端自绘），
+/// 但函数本身在所有平台都编译，以便 Windows 开发机也能发现 API 变更。
 pub fn build_macos_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<tauri::menu::Menu<R>> {
     let version = app.package_info().version.to_string();
     let about = AboutMetadata {
@@ -104,7 +110,6 @@ pub fn build_macos_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<tauri::
 
 /// 处理菜单点击：能交给系统处理的项不会走到这里；这里只负责把应用自己的动作
 /// 转成前端事件，或在 Rust 侧直接打开外链。
-#[cfg(target_os = "macos")]
 pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: tauri::menu::MenuEvent) {
     let id = event.id().0.as_str();
     match id {
