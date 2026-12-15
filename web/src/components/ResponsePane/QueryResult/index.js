@@ -184,7 +184,7 @@ const QueryResult = ({
       {error ? (
         <div>
           {hasScriptError ? null : (
-            <div className="error" style={{ whiteSpace: 'pre-line' }}>{formatErrorMessage(error)}</div>
+            <div className="error" style={{ whiteSpace: 'pre-line' }} data-no-translate>{formatErrorMessage(error)}</div>
           )}
 
           {error && typeof error === 'string' && error.toLowerCase().includes('self signed certificate') ? (
@@ -203,7 +203,7 @@ const QueryResult = ({
       ) : (
         <div className="h-full flex flex-col">
           <div className="flex-1 relative">
-            <div className="absolute top-0 left-0 h-full w-full" data-testid="response-preview-container">
+            <div className="absolute top-0 left-0 h-full w-full" data-testid="response-preview-container" data-no-translate>
               <QueryResultPreview
                 selectedTab={selectedTab}
                 data={data}

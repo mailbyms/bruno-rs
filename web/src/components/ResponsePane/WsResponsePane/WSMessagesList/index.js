@@ -97,6 +97,7 @@ const WSMessageItem = memo(({ message, isOpen, onToggle, item, collection }) => 
   return (
     <div
       data-testid={isError ? 'ws-message-error' : 'ws-message'}
+      data-no-translate
       className={classnames('ws-message flex flex-col p-2', {
         'ws-incoming': isIncoming,
         'ws-outgoing': isOutgoing,
