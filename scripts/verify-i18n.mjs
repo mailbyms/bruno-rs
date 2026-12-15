@@ -155,7 +155,14 @@ const cases = [
   ['Collection "demo" does not exist on disk', '磁盘上不存在集合“demo”'],
   ['Removed "demo" from the workspace', '已将“demo”从工作区移除'],
   ['Error opening the folder', '打开文件夹失败'],
-  ['Failed to copy URL', '复制地址失败']
+  ['Failed to copy URL', '复制地址失败'],
+  // 关闭 / 移除工作区确认
+  ['Are you sure you want to close workspace', '确定要关闭工作区'],
+  ['Are you sure you want to remove workspace', '确定要移除工作区'],
+  ['It will still be available in the file system at the above location and can be re-opened later.',
+    '文件仍保留在上面的位置，稍后可以重新打开。'],
+  ['The workspace will still be available in the file system and can be re-opened later.',
+    '工作区的文件仍保留在磁盘上，稍后可以重新打开。']
 ];
 
 let failed = 0;

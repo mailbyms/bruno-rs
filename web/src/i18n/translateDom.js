@@ -665,6 +665,16 @@ const PHRASES = {
   'Collection not found': '找不到集合',
   'Collections removed from workspace': '集合已从工作区移除',
 
+  // 关闭 / 移除工作区确认弹窗（CloseWorkspace / DeleteWorkspace）
+  'Are you sure you want to close workspace': '确定要关闭工作区',
+  'Are you sure you want to remove workspace': '确定要移除工作区',
+  'It will still be available in the file system at the above location and can be re-opened later.':
+    '文件仍保留在上面的位置，稍后可以重新打开。',
+  'The workspace will still be available in the file system and can be re-opened later.':
+    '工作区的文件仍保留在磁盘上，稍后可以重新打开。',
+  'Are you sure you want to delete the following API Spec?': '确定要删除以下 API 规范吗？',
+  'Are you sure you want to remove the following API Spec from this workspace?': '确定要从当前工作区移除以下 API 规范吗？',
+
   // 未保存草稿确认弹窗（ConfirmCollectionCloseDrafts）
   'Save and Remove': '保存并移除',
   'Remove without saving': '不保存并移除',
