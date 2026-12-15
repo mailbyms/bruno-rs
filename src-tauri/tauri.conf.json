@@ -22,6 +22,7 @@
         "center": true,
         "resizable": true,
         "decorations": false,
+        "create": false,
         "dragDropEnabled": false,
         "devtools": false
       }

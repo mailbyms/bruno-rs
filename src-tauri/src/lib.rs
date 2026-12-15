@@ -261,13 +261,41 @@ pub fn run() {
             commands::grpc::grpc_has_method,
         ])
         .setup(|app| {
+            // 主窗口配置统一写在 tauri.conf.json（create:false），这里按平台覆写窗口装饰后再创建：
+            // - Windows / Linux：decorations=false，标题栏与最小化/最大化/关闭全部由前端 AppTitleBar 自绘；
+            // - macOS：保留窗口装饰（系统圆角/阴影/红绿灯），但隐藏系统标题栏：
+            //   Overlay + hiddenTitle 让 webview 内容铺到窗口顶部，红绿灯叠在 AppTitleBar 最左侧；
+            //   标题栏底色由前端跟随应用主题，不再受系统外观影响。
+            let mut window_config = app
+                .config()
+                .app
+                .windows
+                .iter()
+                .find(|window| window.label == "main")
+                .cloned()
+                .ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "tauri.conf.json 缺少 label 为 main 的窗口配置",
+                    )
+                })?;
+            #[cfg(target_os = "macos")]
+            {
+                window_config.decorations = true;
+                window_config.title_bar_style = tauri::TitleBarStyle::Overlay;
+                window_config.hidden_title = true;
+                // x 为红绿灯距窗口左边的距离，对齐 AppTitleBar 预留的 70px 内边距；
+                // y 为标题栏容器在按钮高度之外追加的高度（值越大按钮越靠下），
+                // 36px 标题栏实测取 16.5 时按钮中心约在 18.5pt，视觉居中。
+                window_config.traffic_light_position = Some(tauri::utils::config::LogicalPosition {
+                    x: 16.0,
+                    y: 16.5,
+                });
+            }
+            tauri::WebviewWindowBuilder::from_config(app.handle(), &window_config)?.build()?;
+
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_title("Bruno RS");
-                // 窗口装饰默认关闭（tauri.conf.json 里 decorations:false）：
-                // Windows/Linux 的标题栏与最小化/最大化/关闭全部由前端 AppTitleBar 负责。
-                // macOS 仍沿用系统红绿灯，这里把装饰恢复回来。
-                #[cfg(target_os = "macos")]
-                let _ = window.set_decorations(true);
 
                 // 无系统标题栏后，最大化/全屏状态没有原生视觉反馈，
                 // 必须把窗口事件回推给前端，自定义按钮图标才能跟着切换。
