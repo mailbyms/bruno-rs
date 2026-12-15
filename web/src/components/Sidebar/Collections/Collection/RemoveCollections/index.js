@@ -97,7 +97,7 @@ const RemoveCollections = ({ onClose, collectionUid, collectionUids }) => {
             ))}
           </div>
           <p className="mt-4 text-muted text-sm">
-            {isMultiple ? 'They' : 'It'} will still be available in the filesystem at the above location and can be re-opened later.
+            {`${isMultiple ? 'They' : 'It'} will still be available in the filesystem at the above location and can be re-opened later.`}
           </p>
         </Modal>
       </StyledWrapper>
