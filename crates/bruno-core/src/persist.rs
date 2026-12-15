@@ -4,14 +4,14 @@
 //! - **不整份重写**：先读磁盘上的 YAML，只覆盖 `info` / `http` / `runtime` / `settings`，
 //!   其它顶层键（docs、extensions、未知键）原样保留。
 //! - `http` / `runtime` 内部同样做映射级合并，未知键保留。
-//! - 注释不保留（serde_yml 无注释模型），这是已知取舍。
+//! - 注释不保留（serde_yaml 无注释模型），这是已知取舍。
 //! - 写入走「临时文件 + rename」，失败时回退直接写，避免半截文件。
 
 use serde_json::Value as J;
-use serde_yml::Value as Y;
+use serde_yaml::Value as Y;
 use std::path::Path;
 
-type Map = serde_yml::Mapping;
+type Map = serde_yaml::Mapping;
 
 /// 把前端 item 保存到磁盘上的请求 yml
 pub fn save_request_file(path: &Path, item: &J) -> Result<(), String> {
@@ -25,7 +25,7 @@ pub fn save_request_file(path: &Path, item: &J) -> Result<(), String> {
 /// 不能走 `save_request_file` 的读-合并-写流程。
 pub fn request_yaml(existing: Option<&str>, item: &J) -> Result<String, String> {
     let mut doc: Y = existing
-        .and_then(|raw| serde_yml::from_str(raw).ok())
+        .and_then(|raw| serde_yaml::from_str(raw).ok())
         .unwrap_or_else(empty_map);
 
     if !doc.is_mapping() {
@@ -262,7 +262,7 @@ pub fn request_yaml(existing: Option<&str>, item: &J) -> Result<String, String> 
                 if v.is_null() {
                     continue;
                 }
-                if let Ok(y) = serde_yml::to_value(v) {
+                if let Ok(y) = serde_yaml::to_value(v) {
                     merged.insert(key(k), y);
                 }
             }
@@ -271,7 +271,7 @@ pub fn request_yaml(existing: Option<&str>, item: &J) -> Result<String, String> 
         _ => {}
     }
 
-    serde_yml::to_string(&doc).map_err(|e| format!("序列化 YAML 失败：{e}"))
+    serde_yaml::to_string(&doc).map_err(|e| format!("序列化 YAML 失败：{e}"))
 }
 
 /// 请求头 / metadata 数组 → YAML 序列（沿用原键位：enabled=false → disabled=true）
@@ -570,7 +570,7 @@ pub fn ui_body_to_disk(body: Option<&J>) -> Option<Y> {
                                             .collect(),
                                     ),
                                     J::String(s) => Y::String(s.clone()),
-                                    other => serde_yml::to_value(other).unwrap_or(Y::String(String::new())),
+                                    other => serde_yaml::to_value(other).unwrap_or(Y::String(String::new())),
                                 };
                                 entry.insert(key("value"), y);
                             }
@@ -660,7 +660,7 @@ pub fn ui_auth_to_disk(auth: &J) -> Option<Y> {
                     s.to_string()
                 };
                 set_str(&mut map, k, &value);
-            } else if let Ok(y) = serde_yml::to_value(v) {
+            } else if let Ok(y) = serde_yaml::to_value(v) {
                 map.insert(key(k), y);
             }
         }
@@ -789,7 +789,7 @@ mod tests {
         );
         save_request_file(&path, &item).unwrap();
         let raw = std::fs::read_to_string(&path).unwrap();
-        let parsed: crate::model::HttpRequest = serde_yml::from_str(&raw).unwrap();
+        let parsed: crate::model::HttpRequest = serde_yaml::from_str(&raw).unwrap();
         let http = parsed.http.as_ref().unwrap();
         assert_eq!(http.method.as_deref(), Some("POST"));
         assert_eq!(http.url.as_deref(), Some("http://new"));
@@ -840,7 +840,7 @@ mod tests {
         save_request_file(&path, &item).unwrap();
         let raw = std::fs::read_to_string(&path).unwrap();
         assert!(raw.contains("type: basic"), "{raw}");
-        let parsed: crate::model::HttpRequest = serde_yml::from_str(&raw).unwrap();
+        let parsed: crate::model::HttpRequest = serde_yaml::from_str(&raw).unwrap();
         let ui = disk_auth_to_ui(parsed.http.unwrap().auth.as_ref());
         assert_eq!(ui["mode"], "basic");
         assert_eq!(ui["basic"]["username"], "u");

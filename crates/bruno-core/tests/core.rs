@@ -94,7 +94,7 @@ fn tree_nodes_omit_keys_the_frontend_uses_for_discrimination() {
 fn request_file_persists_yaml_shape() {
     let dir = fixture_dir();
     let raw = fs::read_to_string(dir.join("echo.yml")).unwrap();
-    let req: bruno_core::model::HttpRequest = serde_yml::from_str(&raw).unwrap();
+    let req: bruno_core::model::HttpRequest = serde_yaml::from_str(&raw).unwrap();
     assert_eq!(req.http.as_ref().unwrap().method.as_deref(), Some("GET"));
     assert_eq!(
         req.http.as_ref().unwrap().url.as_deref(),
@@ -161,4 +161,45 @@ fn saves_then_reloads_from_disk() {
 
 fn ui_settings(req: &bruno_core::model::HttpRequest) -> serde_json::Value {
     bruno_core::collection::settings_to_ui(&req.settings)
+}
+
+#[test]
+fn imported_crlf_json_body_reloads_without_parser_panic() {
+    // 回归：Postman 导出的 raw JSON 常带 CRLF；落盘后是长双引号标量。
+    // 旧版 libyml（serde_yml 0.0.12）在扫描长双引号标量的空白片段时 panic：
+    // “String join would overflow memory bounds”，导致导入后挂载直接崩溃。
+    let body = "{\r\n    \"model\": \"agnes-2.0-flash\",\r\n    \"messages\": [\r\n        {\r\n            \"role\": \"user\",\r\n            \"content\": \"hello\"\r\n        }\r\n    ],\r\n    \"temperature\": 0.1\r\n}";
+    let collection = serde_json::json!({
+        "name": "crlf-import",
+        "items": [{
+            "name": "翻译字幕",
+            "type": "http-request",
+            "seq": 1,
+            "request": {
+                "method": "POST",
+                "url": "https://example.test/v1/chat/completions",
+                "headers": [],
+                "params": [],
+                "body": { "mode": "json", "json": body },
+                "auth": { "mode": "bearer", "bearer": { "token": "tok" } },
+                "vars": { "req": [], "res": [] },
+                "script": { "req": "", "res": "" },
+                "tests": "",
+                "assertions": []
+            }
+        }]
+    });
+    let dst = std::env::temp_dir().join("bruno-rs-crlf-import");
+    let _ = fs::remove_dir_all(&dst);
+    fs::create_dir_all(&dst).unwrap();
+    let imported = bruno_core::import_collection(&collection, dst.to_str().unwrap()).expect("import");
+    let path = PathBuf::from(imported[0]["path"].as_str().expect("imported path"));
+    let loaded = load_collection(&path).expect("reload imported collection");
+    assert_eq!(loaded.tree.len(), 1);
+    let file = loaded.requests.values().next().expect("request file");
+    let saved_body = match file.request.http.as_ref().and_then(|h| h.body.as_ref()) {
+        Some(bruno_core::model::BodyData::Raw { data, .. }) => data.as_str(),
+        other => panic!("请求体应为 Raw，实际：{other:?}"),
+    };
+    assert_eq!(saved_body, body, "CRLF JSON body 需原样保留");
 }

@@ -57,7 +57,7 @@ pub fn load_collection(path: &Path) -> Result<Collection, String> {
     }
     let raw = std::fs::read_to_string(path.join(ROOT_FILE))
         .map_err(|e| format!("读取 {} 失败：{e}", path.join(ROOT_FILE).display()))?;
-    let root: OpenCollection = serde_yml::from_str(&raw)
+    let root: OpenCollection = serde_yaml::from_str(&raw)
         .map_err(|e| format!("解析 {} 失败：{e}", ROOT_FILE))?;
 
     let name = root
@@ -103,7 +103,7 @@ pub fn load_collection(path: &Path) -> Result<Collection, String> {
                 Ok(v) => v,
                 Err(_) => continue,
             };
-            let env: Environment = match serde_yml::from_str(&raw) {
+            let env: Environment = match serde_yaml::from_str(&raw) {
                 Ok(v) => v,
                 Err(_) => continue,
             };
@@ -171,7 +171,7 @@ fn scan_dir(
             let (name, seq, tags, defaults) = if folder_file.is_file() {
                 match std::fs::read_to_string(&folder_file)
                     .ok()
-                    .and_then(|raw| serde_yml::from_str::<Folder>(&raw).ok())
+                    .and_then(|raw| serde_yaml::from_str::<Folder>(&raw).ok())
                 {
                     Some(folder) => (
                         folder.info.name.clone().unwrap_or_default(),
@@ -284,7 +284,7 @@ pub fn sort_tree(nodes: &mut [TreeNode]) {
 fn load_request_file(path: &Path, root: &Path) -> Result<RequestFile, String> {
     let raw = std::fs::read_to_string(path)
         .map_err(|e| format!("读取 {} 失败：{e}", path.display()))?;
-    let request: HttpRequest = serde_yml::from_str(&raw)
+    let request: HttpRequest = serde_yaml::from_str(&raw)
         .map_err(|e| format!("解析 {} 失败：{e}", path.display()))?;
     // 支持 http / websocket / grpc 三类；其它类型（如 future 的 graphql 单独文件）跳过
     let raw_kind = request.info.r#type.clone().unwrap_or_else(|| "http".into());
@@ -406,7 +406,7 @@ pub fn normalize_request(req: &HttpRequest) -> serde_json::Value {
 /// 只认 OpenCollection YAML，`.bru` 文本会解析失败并由前端报错。
 pub fn parse_request_content(content: &str) -> Result<serde_json::Value, String> {
     let request: HttpRequest =
-        serde_yml::from_str(content).map_err(|e| format!("解析请求内容失败：{e}"))?;
+        serde_yaml::from_str(content).map_err(|e| format!("解析请求内容失败：{e}"))?;
     Ok(serde_json::json!({
         "name": request.info.name.clone().unwrap_or_else(|| "Untitled Request".into()),
         "type": request.kind(),

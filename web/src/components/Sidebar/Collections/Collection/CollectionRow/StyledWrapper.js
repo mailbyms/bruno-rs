@@ -54,6 +54,24 @@ const Wrapper = styled.div`
     overflow: hidden;
   }
 
+  .collection-favorite-btn {
+    flex-shrink: 0;
+    color: ${(props) => props.theme.sidebar.dropdownIcon.color};
+    opacity: 0.55;
+    transition: opacity 0.15s ease, color 0.15s ease;
+
+    &:hover,
+    &:focus {
+      opacity: 1;
+      color: #f59e0b;
+    }
+
+    &.is-favorite {
+      opacity: 1;
+      color: #f59e0b;
+    }
+  }
+
   .indent-block {
     border-right: 1px solid ${(props) => props.theme.sidebar.collection.item.indentBorder};
   }

@@ -19,6 +19,17 @@ use std::path::{Path, PathBuf};
 
 /// 导入结果条目：`{ name, path }`
 pub fn import_collection(collection: &J, location: &str) -> Result<Vec<J>, String> {
+    import_collection_with_options(collection, location, None)
+}
+
+/// 带选项的导入：`options.existingNames` 是工作区里已存在的集合名列表。
+/// 若目标名称与已有集合重名（或目标目录已存在），按 `名称-2`、`名称-3` 依次取
+/// 第一个可用名称，并把它同时写进目录名与 `opencollection.yml` 的 `info.name`。
+pub fn import_collection_with_options(
+    collection: &J,
+    location: &str,
+    options: Option<&J>,
+) -> Result<Vec<J>, String> {
     let location = location.trim();
     if location.is_empty() {
         return Err("导入位置不能为空".into());
@@ -29,6 +40,18 @@ pub fn import_collection(collection: &J, location: &str) -> Result<Vec<J>, Strin
     }
     std::fs::create_dir_all(&location_path)
         .map_err(|e| format!("创建导入目录失败 {}：{e}", location_path.display()))?;
+
+    let reserved_names: Vec<String> = options
+        .and_then(|o| o.get("existingNames"))
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
 
     let collections: Vec<&J> = match collection {
         J::Array(arr) => arr.iter().collect(),
@@ -43,15 +66,15 @@ pub fn import_collection(collection: &J, location: &str) -> Result<Vec<J>, Strin
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "Imported Collection".to_string());
-        let dir = unique_dir(&location_path, &safe_name(&name, "collection"));
+        let (dir, final_name) = unique_collection_dir(&location_path, &name, &reserved_names);
         std::fs::create_dir_all(&dir)
             .map_err(|e| format!("创建集合目录失败 {}：{e}", dir.display()))?;
 
-        write_root_file(&dir, item, &name)?;
+        write_root_file(&dir, item, &final_name)?;
         write_items(&dir, item.get("items"))?;
 
         imported.push(json!({
-            "name": dir.file_name().and_then(|n| n.to_str()).unwrap_or(&name),
+            "name": final_name,
             "path": slash(&dir)
         }));
     }
@@ -75,7 +98,7 @@ fn write_root_file(dir: &Path, collection: &J, name: &str) -> Result<(), String>
         }
     }
 
-    let text = serde_yml::to_string(&serde_yml::to_value(&root).map_err(|e| e.to_string())?)
+    let text = serde_yaml::to_string(&serde_yaml::to_value(&root).map_err(|e| e.to_string())?)
         .map_err(|e| format!("序列化 opencollection.yml 失败：{e}"))?;
     std::fs::write(dir.join(crate::collection::ROOT_FILE), text)
         .map_err(|e| format!("写入 opencollection.yml 失败：{e}"))
@@ -205,7 +228,7 @@ fn write_items(dir: &Path, items: Option<&J>) -> Result<(), String> {
                 }
             }
             let text =
-                serde_yml::to_string(&serde_yml::to_value(&root).map_err(|e| e.to_string())?)
+                serde_yaml::to_string(&serde_yaml::to_value(&root).map_err(|e| e.to_string())?)
                     .map_err(|e| format!("序列化 folder.yml 失败：{e}"))?;
             std::fs::write(folder_dir.join(crate::collection::FOLDER_FILE), text)
                 .map_err(|e| format!("写入 folder.yml 失败：{e}"))?;
@@ -279,6 +302,33 @@ fn unique_dir(parent: &Path, name: &str) -> PathBuf {
         }
     }
     parent.join(format!("{name}-{}", crate::model::new_uid()))
+}
+
+/// 为集合选择落盘目录与最终显示名。重名（目标目录已存在，或名称在工作区
+/// 已有集合中）时使用 `名称-2`、`名称-3`……，目录名与集合名保持一致。
+fn unique_collection_dir(parent: &Path, name: &str, reserved_names: &[String]) -> (PathBuf, String) {
+    let base_dir = safe_name(name, "collection");
+    let is_reserved = |candidate: &str| {
+        reserved_names
+            .iter()
+            .any(|existing| existing.trim().eq_ignore_ascii_case(candidate))
+    };
+
+    let candidate = parent.join(&base_dir);
+    if !candidate.exists() && !is_reserved(name) {
+        return (candidate, name.to_string());
+    }
+    for n in 2..1000 {
+        let display = format!("{name}-{n}");
+        let dir = parent.join(format!("{base_dir}-{n}"));
+        if !dir.exists() && !is_reserved(&display) {
+            return (dir, display);
+        }
+    }
+    let suffix = crate::model::new_uid();
+    let display = format!("{name}-{suffix}");
+    let dir = parent.join(format!("{base_dir}-{suffix}"));
+    (dir, display)
 }
 
 fn slash(path: &Path) -> String {
@@ -409,6 +459,38 @@ mod tests {
         assert!(root.join("Orders").is_dir());
         assert!(root.join("Orders-2.yml").is_file());
         assert!(import_collection(&col, "relative/dir").is_err());
+    }
+
+    #[test]
+    fn duplicate_collection_names_get_numeric_suffix() {
+        let dir = temp_dir("duplicate-name");
+        let first = import_collection(&collection(), dir.to_str().unwrap()).unwrap();
+        assert_eq!(first[0]["name"], "Shop API");
+        assert!(PathBuf::from(first[0]["path"].as_str().unwrap()).join("opencollection.yml").is_file());
+
+        // 同名再次导入：目录与集合名都变成 Shop API-2
+        let second = import_collection(&collection(), dir.to_str().unwrap()).unwrap();
+        assert_eq!(second[0]["name"], "Shop API-2");
+        let second_root = PathBuf::from(second[0]["path"].as_str().unwrap());
+        assert!(second_root.ends_with("Shop API-2"));
+        let loaded = load_collection(&second_root).expect("reload renamed collection");
+        assert_eq!(loaded.name, "Shop API-2");
+
+        // 第三次 → Shop API-3
+        let third = import_collection(&collection(), dir.to_str().unwrap()).unwrap();
+        assert_eq!(third[0]["name"], "Shop API-3");
+
+        // 工作区里已有同名集合（即使目录不存在）也要自动加后缀
+        let other_dir = temp_dir("reserved-name");
+        let options = json!({ "existingNames": ["Shop API", "Shop API-2"] });
+        let imported = import_collection_with_options(
+            &collection(),
+            other_dir.to_str().unwrap(),
+            Some(&options),
+        )
+        .unwrap();
+        assert_eq!(imported[0]["name"], "Shop API-3");
+        assert!(other_dir.join("Shop API-3").join("opencollection.yml").is_file());
     }
 
     #[test]

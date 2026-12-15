@@ -26,7 +26,7 @@ const SpecialTab = ({ handleCloseClick, type, tabName, handleDoubleClick, hasDra
         return (
           <>
             <IconFolder size={14} strokeWidth={1.5} className="special-tab-icon flex-shrink-0" />
-            <span className="ml-1 tab-name">{tabName || 'Folder'}</span>
+            <span className="ml-1 tab-name" data-no-translate>{tabName || 'Folder'}</span>
           </>
         );
       }
@@ -106,7 +106,7 @@ const SpecialTab = ({ handleCloseClick, type, tabName, handleDoubleClick, hasDra
         return (
           <>
             <IconFileCode size={14} strokeWidth={1.5} className="special-tab-icon flex-shrink-0" />
-            <span className="ml-1 tab-name">{tabName || 'API Spec'}</span>
+            <span className="ml-1 tab-name" data-no-translate>{tabName || 'API Spec'}</span>
           </>
         );
       }
@@ -114,7 +114,7 @@ const SpecialTab = ({ handleCloseClick, type, tabName, handleDoubleClick, hasDra
         return (
           <>
             <IconServer2 size={14} strokeWidth={1.5} className="special-tab-icon flex-shrink-0" />
-            <span className="ml-1 tab-name mr-1">{tabName || 'Mock Server'}</span>
+            <span className="ml-1 tab-name mr-1" data-no-translate>{tabName || 'Mock Server'}</span>
           </>
         );
       }

@@ -706,7 +706,7 @@ const RequestTab = ({ tab, collection, tabIndex, collectionRequestTabs, folderUi
             {method}
           </span>
         )}
-        <span ref={tabNameRef} className="ml-1 tab-name" title={item.name}>
+        <span ref={tabNameRef} className="ml-1 tab-name" title={item.name} data-no-translate>
           {item.name}
         </span>
         <RequestTabMenu

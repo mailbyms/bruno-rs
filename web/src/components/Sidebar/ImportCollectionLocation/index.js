@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, useState } from 'react';
+import React, { useRef, useEffect, useState, useMemo } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { useFormik } from 'formik';
 import * as Yup from 'yup';
@@ -6,6 +6,7 @@ import get from 'lodash/get';
 import { DEFAULT_AUTH_PLACEMENT, DEFAULT_REQUEST_NAME_SOURCE } from '@usebruno/common';
 import path from 'utils/common/path';
 import { browseDirectory } from 'providers/ReduxStore/slices/collections/actions';
+import { getExistingCollectionNames, findDuplicateCollectionNames } from 'utils/collections/importDuplicates';
 import { postmanToBruno } from 'utils/importers/postman-collection';
 import { convertInsomniaToBruno } from 'utils/importers/insomnia-collection';
 import { convertOpenapiToBruno, isSwagger2Spec, buildOpenApiSyncBrunoConfig } from 'utils/importers/openapi-collection';
@@ -125,14 +126,45 @@ const ImportCollectionLocation = ({ onClose, handleSubmit, rawData, format, sour
 
   const { workspaces, activeWorkspaceUid } = useSelector((state) => state.workspaces);
   const preferences = useSelector((state) => state.app.preferences);
+  const collections = useSelector((state) => state.collections.collections);
   const activeWorkspace = workspaces.find((w) => w.uid === activeWorkspaceUid);
   const isDefaultWorkspace = !activeWorkspace || activeWorkspace.type === 'default';
+
+  const existingNames = useMemo(
+    () => getExistingCollectionNames({ collections, workspaces, activeWorkspace }),
+    [collections, workspaces, activeWorkspace]
+  );
 
   const defaultLocation = isDefaultWorkspace
     ? get(preferences, 'general.defaultLocation', '')
     : (activeWorkspace?.pathname ? path.join(activeWorkspace.pathname, 'collections') : '');
 
   const collectionName = getCollectionName(format, rawData);
+  const [duplicateConfirm, setDuplicateConfirm] = useState(null);
+
+  const finishImport = (convertedCollection, collectionLocation, options, issues) => {
+    handleSubmit(convertedCollection, collectionLocation, options);
+
+    if (issues && issues.length > 0) {
+      // Show toast with copy/report actions
+      showImportIssuesToast(issues);
+
+      // Log each issue to Bruno's internal console
+      const skipped = issues.filter((i) => i.severity === 'error').length;
+      const warnings = issues.filter((i) => i.severity === 'warning').length;
+      const parts = [];
+      if (skipped > 0) parts.push(`skipped ${skipped} item(s)`);
+      if (warnings > 0) parts.push(`${warnings} warning(s)`);
+      const timestamp = new Date().toISOString();
+      dispatch(addLog({ type: 'warn', args: [`Import: ${collectionName} — ${parts.join(', ')}`], timestamp }));
+      issues.forEach((issue) => {
+        const logType = issue.severity === 'error' ? 'error' : 'warn';
+        const logArgs = [`[${issue.path}] ${issue.message}`];
+        if (issue.sourceItem) logArgs.push(issue.sourceItem);
+        dispatch(addLog({ type: logType, args: logArgs, timestamp }));
+      });
+    }
+  };
 
   const formik = useFormik({
     enableReinitialize: true,
@@ -148,6 +180,7 @@ const ImportCollectionLocation = ({ onClose, handleSubmit, rawData, format, sour
     onSubmit: async (values) => {
       const { collection: convertedCollection, issues } = await convertCollection(format, rawData, { groupingType, collectionFormat, authPlacement, requestNameSource, preserveScripts, filePath });
       const options = { format: collectionFormat };
+      if (existingNames.length > 0) options.existingNames = existingNames;
 
       if (showCheckForSpecUpdatesOption && enableCheckForSpecUpdates) {
         const syncSourceUrl = sourceUrl || filePath; // URL or absolute path (backend converts to relative)
@@ -155,27 +188,16 @@ const ImportCollectionLocation = ({ onClose, handleSubmit, rawData, format, sour
         options.rawOpenAPISpecs = { [convertedCollection.uid]: rawContent || rawData };
       }
 
-      handleSubmit(convertedCollection, values.collectionLocation, options);
-
-      if (issues && issues.length > 0) {
-        // Show toast with copy/report actions
-        showImportIssuesToast(issues);
-
-        // Log each issue to Bruno's internal console
-        const skipped = issues.filter((i) => i.severity === 'error').length;
-        const warnings = issues.filter((i) => i.severity === 'warning').length;
-        const parts = [];
-        if (skipped > 0) parts.push(`skipped ${skipped} item(s)`);
-        if (warnings > 0) parts.push(`${warnings} warning(s)`);
-        const timestamp = new Date().toISOString();
-        dispatch(addLog({ type: 'warn', args: [`Import: ${collectionName} — ${parts.join(', ')}`], timestamp }));
-        issues.forEach((issue) => {
-          const logType = issue.severity === 'error' ? 'error' : 'warn';
-          const logArgs = [`[${issue.path}] ${issue.message}`];
-          if (issue.sourceItem) logArgs.push(issue.sourceItem);
-          dispatch(addLog({ type: logType, args: logArgs, timestamp }));
+      const duplicateNames = findDuplicateCollectionNames([convertedCollection?.name || collectionName], existingNames);
+      if (duplicateNames.length > 0) {
+        setDuplicateConfirm({
+          duplicateNames,
+          proceed: () => finishImport(convertedCollection, values.collectionLocation, options, issues)
         });
+        return;
       }
+
+      finishImport(convertedCollection, values.collectionLocation, options, issues);
     }
   });
 
@@ -206,13 +228,33 @@ const ImportCollectionLocation = ({ onClose, handleSubmit, rawData, format, sour
         return;
       }
       const collectionLocation = formik.values.collectionLocation;
-      handleSubmit(rawData, collectionLocation, { format: collectionFormat, isZipImport: true });
+      const options = { format: collectionFormat, isZipImport: true };
+      if (existingNames.length > 0) options.existingNames = existingNames;
+      const duplicateNames = findDuplicateCollectionNames(
+        [rawData?.collectionName || collectionName],
+        existingNames
+      );
+      if (duplicateNames.length > 0) {
+        setDuplicateConfirm({
+          duplicateNames,
+          proceed: () => handleSubmit(rawData, collectionLocation, options)
+        });
+        return;
+      }
+      handleSubmit(rawData, collectionLocation, options);
     } else {
       formik.handleSubmit();
     }
   };
 
+  const confirmDuplicateImport = () => {
+    const pending = duplicateConfirm;
+    setDuplicateConfirm(null);
+    pending?.proceed?.();
+  };
+
   return (
+    <>
     <Portal>
       <Modal
         size="md"
@@ -332,6 +374,37 @@ const ImportCollectionLocation = ({ onClose, handleSubmit, rawData, format, sour
         </form>
       </Modal>
     </Portal>
+    {duplicateConfirm && (
+      <Portal>
+        <Modal
+          size="sm"
+          title="集合名称已存在"
+          confirmText="继续导入"
+          cancelText="取消"
+          handleConfirm={confirmDuplicateImport}
+          handleCancel={() => setDuplicateConfirm(null)}
+          dataTestId="import-duplicate-name-modal"
+        >
+          <div className="leading-6">
+            <div>以下集合名称在当前工作区已存在：</div>
+            <div className="mt-1 font-medium">
+              {duplicateConfirm.duplicateNames.map((name) => (
+                <div key={name}>
+                  <span data-no-translate>{name}</span>
+                </div>
+              ))}
+            </div>
+            <div className="mt-2">
+              是否继续导入？继续后将自动以{' '}
+              <span data-no-translate>{duplicateConfirm.duplicateNames[0]}-2</span>、
+              <span data-no-translate>{duplicateConfirm.duplicateNames[0]}-3</span>{' '}
+              这样的名称保存，不会覆盖已有集合。
+            </div>
+          </div>
+        </Modal>
+      </Portal>
+    )}
+    </>
   );
 };
 

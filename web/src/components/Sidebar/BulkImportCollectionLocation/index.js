@@ -1,10 +1,11 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useRef } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { useFormik } from 'formik';
 import * as Yup from 'yup';
 import { DEFAULT_AUTH_PLACEMENT, DEFAULT_REQUEST_NAME_SOURCE } from '@usebruno/common';
 import path from 'utils/common/path';
 import { browseDirectory, importCollection } from 'providers/ReduxStore/slices/collections/actions';
+import { getExistingCollectionNames, findDuplicateCollectionNames } from 'utils/collections/importDuplicates';
 import Portal from 'components/Portal';
 import Modal from 'components/Modal';
 import { isElectron } from 'utils/common/platform';
@@ -210,6 +211,12 @@ export const BulkImportCollectionLocation = ({
 
   const globalEnvironments = useSelector((state) => state?.globalEnvironments?.globalEnvironments);
   const existingCollections = useSelector((state) => state?.collections?.collections || []);
+  const existingNames = useMemo(
+    () => getExistingCollectionNames({ collections: existingCollections, workspaces, activeWorkspace }),
+    [existingCollections, workspaces, activeWorkspace]
+  );
+  const duplicateConfirmedRef = useRef(false);
+  const [duplicateConfirm, setDuplicateConfirm] = useState(null);
 
   // Initialize selected items based on import type
   const [selectedCollections, setSelectedCollections] = useState(importedCollection.map((col) => col.uid));
@@ -320,6 +327,16 @@ export const BulkImportCollectionLocation = ({
       const selectedItems = importedCollection.filter((col) => selectedCollections.includes(col.uid));
       const rawOpenAPISpecs = {};
 
+      const duplicateNames = findDuplicateCollectionNames(
+        selectedItems.map((col) => col.name),
+        existingNames
+      );
+      if (duplicateNames.length > 0 && !duplicateConfirmedRef.current) {
+        setDuplicateConfirm({ duplicateNames });
+        return;
+      }
+      duplicateConfirmedRef.current = false;
+
       if (isMultipleImport) {
         // Convert selected files to collections at submit time
         const collectedIssues = {};
@@ -389,8 +406,8 @@ export const BulkImportCollectionLocation = ({
         selectedEnvironments.includes(env.uid)
       );
 
-      // Handle duplicate collection names by renaming new ones to a unique "{originalName} N" suffix
-      const existingCollectionNames = new Set(existingCollections.map((col) => normalizeName(col.name)));
+      // Handle duplicate collection names by renaming new ones with a "-2", "-3" suffix
+      const existingCollectionNames = new Set(existingNames.map((name) => normalizeName(name)));
       const usedNames = new Set();
       const renamedNames = {};
 
@@ -400,7 +417,7 @@ export const BulkImportCollectionLocation = ({
         let index = 0;
 
         while (existingCollectionNames.has(normalizeName(finalName)) || usedNames.has(normalizeName(finalName))) {
-          finalName = `${originalName} ${index + 1}`;
+          finalName = `${originalName}-${index + 2}`;
           index++;
         }
 
@@ -501,7 +518,9 @@ export const BulkImportCollectionLocation = ({
       setImportStarted(true);
 
       if (filteredCollections.length > 1 || isBulkImport || isMultipleImport) {
-        dispatch(importCollection(filteredCollections, values.collectionLocation, { format: collectionFormat, rawOpenAPISpecs }))
+        const importOptions = { format: collectionFormat, rawOpenAPISpecs };
+        if (existingNames.length > 0) importOptions.existingNames = existingNames;
+        dispatch(importCollection(filteredCollections, values.collectionLocation, importOptions))
           .catch((err) => {
             console.error('Failed to import collections', err);
             filteredCollections.forEach((collection) => {
@@ -510,7 +529,9 @@ export const BulkImportCollectionLocation = ({
             });
           });
       } else {
-        handleSubmit(filteredCollections[0], values.collectionLocation, { format: collectionFormat });
+        const importOptions = { format: collectionFormat };
+        if (existingNames.length > 0) importOptions.existingNames = existingNames;
+        handleSubmit(filteredCollections[0], values.collectionLocation, importOptions);
       }
     }
   });
@@ -965,6 +986,39 @@ export const BulkImportCollectionLocation = ({
             </div>
           </form>
         </Modal>
+
+        {duplicateConfirm && (
+          <Modal
+            size="sm"
+            title="集合名称已存在"
+            confirmText="继续导入"
+            cancelText="取消"
+            dataTestId="bulk-import-duplicate-name-modal"
+            handleConfirm={() => {
+              duplicateConfirmedRef.current = true;
+              setDuplicateConfirm(null);
+              formik.handleSubmit();
+            }}
+            handleCancel={() => setDuplicateConfirm(null)}
+          >
+            <div className="leading-6">
+              <div>以下集合名称在当前工作区已存在：</div>
+              <div className="mt-1 font-medium">
+                {duplicateConfirm.duplicateNames.map((name) => (
+                  <div key={name}>
+                    <span data-no-translate>{name}</span>
+                  </div>
+                ))}
+              </div>
+              <div className="mt-2">
+                是否继续导入？继续后将自动以{' '}
+                <span data-no-translate>{duplicateConfirm.duplicateNames[0]}-2</span>、
+                <span data-no-translate>{duplicateConfirm.duplicateNames[0]}-3</span>{' '}
+                这样的名称保存，不会覆盖已有集合。
+              </div>
+            </div>
+          </Modal>
+        )}
 
         {showErrorModal && (
           <ErrorModal

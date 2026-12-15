@@ -11,7 +11,7 @@ const Overview = ({ collection }) => {
         <div className="col-span-2 overflow-y-auto overflow-x-clip text-ellipsis pr-2">
           <div className="flex gap-2 items-center min-w-0">
             <IconBox size={20} stroke={1.5} className="flex-shrink-0" />
-            <span className="overflow-hidden text-lg font-medium whitespace-nowrap text-ellipsis">
+            <span className="overflow-hidden text-lg font-medium whitespace-nowrap text-ellipsis" data-no-translate>
               {collection?.name}
             </span>
           </div>

@@ -24,14 +24,16 @@ import {
   IconFileArrowRight,
   IconAppWindow,
   IconBrandGit,
-  IconUnlink
+  IconUnlink,
+  IconStar
 } from '@tabler/icons';
 import OpenAPISyncIcon from 'components/Icons/OpenAPISync';
 import { toggleCollection, collapseFullCollection, clearSidebarSelection } from 'providers/ReduxStore/slices/collections';
 import { mountCollection, moveCollectionAndPersist, handleMultipleCollectionItemsDrop, pasteItem, showInFolder, saveCollectionSecurityConfig } from 'providers/ReduxStore/slices/collections/actions';
 import { useDispatch, useSelector, useStore } from 'react-redux';
 import { addTab, makeTabPermanent } from 'providers/ReduxStore/slices/tabs';
-import { setFocusedSidebarPath } from 'providers/ReduxStore/slices/app';
+import { setFocusedSidebarPath, savePreferences } from 'providers/ReduxStore/slices/app';
+import { isCollectionFavorite, toggleCollectionFavorite } from 'utils/collections/favorites';
 import toast from 'react-hot-toast';
 import NewRequest from 'components/Sidebar/NewRequest';
 import NewFolder from 'components/Sidebar/NewFolder';
@@ -103,6 +105,13 @@ const CollectionRow = ({ collection, searchText, openBulkMenu, children, isColle
   );
   const workspaces = useSelector((state) => state.workspaces.workspaces);
   const collectionSortOrder = useSelector((state) => state.collections.collectionSortOrder);
+  const preferences = useSelector((state) => state.app.preferences);
+  const isFavorite = isCollectionFavorite(collection, preferences);
+  const handleToggleFavorite = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    dispatch(savePreferences(toggleCollectionFavorite(collection, preferences)));
+  };
   const store = useStore();
   const isMoveToWorkspaceVisible = isPathExternalToBasePath(activeWorkspace?.pathname, collection.pathname);
 
@@ -347,7 +356,8 @@ const CollectionRow = ({ collection, searchText, openBulkMenu, children, isColle
           workspaces,
           activeWorkspace,
           collectionSortOrder,
-          searchText
+          searchText,
+          favoriteCollectionPaths: store.getState().app?.preferences?.collections?.favoritePaths || []
         });
 
         const validDraggedItems = draggedItems.filter((dragged) => dragged.uid !== collection.uid);
@@ -366,7 +376,8 @@ const CollectionRow = ({ collection, searchText, openBulkMenu, children, isColle
           workspaces,
           activeWorkspace,
           collectionSortOrder,
-          searchText
+          searchText,
+          favoriteCollectionPaths: store.getState().app?.preferences?.collections?.favoritePaths || []
         });
 
         const validDraggedItems = draggedItems.filter((dragged) => dragged.uid !== collection.uid);
@@ -658,12 +669,25 @@ const CollectionRow = ({ collection, searchText, openBulkMenu, children, isColle
               onDoubleClick={handleCollectionDoubleClick}
             />
           </ActionIcon>
-          <div className="ml-1 min-w-0" id="sidebar-collection-name" title={collection.name}>
+          <div className="ml-1 min-w-0" id="sidebar-collection-name" title={collection.name} data-no-translate>
             {collection.name}
           </div>
           <InvalidFilesBadge count={invalidItemCount} collectionUid={collection.uid} rowUid={collection.uid} />
           {isLoading ? <IconLoader2 className="animate-spin flex-shrink-0 mx-1 ml-auto" size={18} strokeWidth={1.5} /> : null}
         </div>
+        {!isDragging && (
+          <ActionIcon
+            className={classnames('collection-favorite-btn', { 'is-favorite': isFavorite })}
+            label={isFavorite ? '取消收藏' : '收藏'}
+            size="sm"
+            onClick={handleToggleFavorite}
+            onMouseDown={(e) => e.stopPropagation()}
+            data-testid="collection-favorite-button"
+            data-favorite={isFavorite ? 'true' : 'false'}
+          >
+            <IconStar size={15} strokeWidth={1.5} fill={isFavorite ? 'currentColor' : 'none'} />
+          </ActionIcon>
+        )}
         {!isDragging && !isMultiSelected && (
           <div>
             <div className="pr-2">

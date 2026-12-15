@@ -571,9 +571,10 @@ pub fn import_collection(
     state: State<'_, AppState>,
     collection: serde_json::Value,
     collection_location: String,
-    _options: Option<serde_json::Value>,
+    options: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
-    let imported = bruno_core::import_collection(&collection, &collection_location)?;
+    let imported =
+        bruno_core::import_collection_with_options(&collection, &collection_location, options.as_ref())?;
 
     let mut mounted = Vec::new();
     for item in &imported {

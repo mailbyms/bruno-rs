@@ -18,6 +18,7 @@ import {
   doesFolderHaveItemsMatchSearchText,
   doesCollectionHaveItemsMatchingSearchText
 } from 'utils/collections/search';
+import { getFavoriteCollectionKey } from 'utils/collections/favorites';
 import { nextCopyName, resolveEnvironmentInheritance, toVariablesMap } from '@usebruno/common/utils';
 
 const replaceTabsWithSpaces = (str, numSpaces = 2) => {
@@ -41,6 +42,11 @@ const setCollapsedRecursively = (items, collapsed) => {
 export const collapseAllItemsInCollection = (collection) => {
   collection.collapsed = true;
   setCollapsedRecursively(collection.items, true);
+};
+
+export const expandAllItemsInCollection = (collection) => {
+  collection.collapsed = false;
+  setCollapsedRecursively(collection.items, false);
 };
 
 export const sortItems = (collection) => {
@@ -2163,7 +2169,13 @@ const getSidebarEntryName = (entry) => {
  * between Collections/index.js's render and the shift-select range thunk so both agree on
  * ordering — see Collections/index.js for the rendering this mirrors.
  */
-export const buildSidebarEntries = ({ collections = [], workspaces = [], activeWorkspace, collectionSortOrder }) => {
+export const buildSidebarEntries = ({
+  collections = [],
+  workspaces = [],
+  activeWorkspace,
+  collectionSortOrder,
+  favoriteCollectionPaths = []
+}) => {
   if (!activeWorkspace?.collections?.length) return [];
 
   const isDefaultWorkspace = activeWorkspace?.type === 'default';
@@ -2192,7 +2204,7 @@ export const buildSidebarEntries = ({ collections = [], workspaces = [], activeW
     }
   }
 
-  const entries = [];
+  let entries = [];
   for (const wc of activeWorkspace.collections) {
     if (!wc.path) continue;
     let key = normalizePath(wc.path);
@@ -2211,14 +2223,20 @@ export const buildSidebarEntries = ({ collections = [], workspaces = [], activeW
   }
 
   if (collectionSortOrder === 'alphabetical') {
-    return [...entries].sort((a, b) => sidebarEntryCollator.compare(getSidebarEntryName(a), getSidebarEntryName(b)));
+    entries = [...entries].sort((a, b) => sidebarEntryCollator.compare(getSidebarEntryName(a), getSidebarEntryName(b)));
+  } else if (collectionSortOrder === 'reverseAlphabetical') {
+    entries = [...entries].sort((a, b) => -sidebarEntryCollator.compare(getSidebarEntryName(a), getSidebarEntryName(b)));
   }
 
-  if (collectionSortOrder === 'reverseAlphabetical') {
-    return [...entries].sort((a, b) => -sidebarEntryCollator.compare(getSidebarEntryName(a), getSidebarEntryName(b)));
-  }
+  // 收藏的集合始终置顶（保持各自排序方式下的相对顺序）
+  const favoriteKeys = new Set(
+    (favoriteCollectionPaths || []).map((pathname) => getFavoriteCollectionKey(pathname)).filter(Boolean)
+  );
+  if (!favoriteKeys.size) return entries;
 
-  return entries;
+  const isFavoriteEntry = (entry) =>
+    entry.kind === 'loaded' && favoriteKeys.has(getFavoriteCollectionKey(entry.collection?.pathname));
+  return [...entries.filter(isFavoriteEntry), ...entries.filter((entry) => !isFavoriteEntry(entry))];
 };
 
 /**
@@ -2757,7 +2775,8 @@ export const getSortedDraggedItems = ({
   workspaces,
   activeWorkspace,
   collectionSortOrder,
-  searchText
+  searchText,
+  favoriteCollectionPaths = []
 }) => {
   let draggedItems = [];
   if (draggedItem.multiSelectedItems && draggedItem.multiSelectedItems.length > 0) {
@@ -2774,7 +2793,8 @@ export const getSortedDraggedItems = ({
     collections: allCollections,
     workspaces,
     activeWorkspace,
-    collectionSortOrder
+    collectionSortOrder,
+    favoriteCollectionPaths
   });
 
   const visibleUids = getVisibleSidebarUidsInOrder({ sidebarEntries, searchText });

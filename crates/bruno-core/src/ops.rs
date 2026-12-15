@@ -9,10 +9,10 @@
 use crate::collection::settings_to_ui;
 use crate::model::HttpRequest;
 use serde_json::{json, Value as J};
-use serde_yml::Value as Y;
+use serde_yaml::Value as Y;
 use std::path::{Path, PathBuf};
 
-type Map = serde_yml::Mapping;
+type Map = serde_yaml::Mapping;
 
 pub const ROOT_FILE: &str = "opencollection.yml";
 pub const FOLDER_FILE: &str = "folder.yml";
@@ -96,7 +96,7 @@ pub fn unique_path(desired: &Path) -> PathBuf {
 
 fn read_yaml(path: &Path) -> Result<Y, String> {
     let raw = std::fs::read_to_string(path).map_err(|e| format!("读取 {} 失败：{e}", path.display()))?;
-    let value: Y = serde_yml::from_str(&raw).map_err(|e| format!("解析 {} 失败：{e}", path.display()))?;
+    let value: Y = serde_yaml::from_str(&raw).map_err(|e| format!("解析 {} 失败：{e}", path.display()))?;
     Ok(if value.is_mapping() { value } else { Y::Mapping(Map::new()) })
 }
 
@@ -116,7 +116,7 @@ fn write_text_atomic(path: &Path, content: &str) -> Result<(), String> {
 }
 
 fn write_yaml(path: &Path, value: &Y) -> Result<(), String> {
-    let body = serde_yml::to_string(value).map_err(|e| format!("序列化 YAML 失败：{e}"))?;
+    let body = serde_yaml::to_string(value).map_err(|e| format!("序列化 YAML 失败：{e}"))?;
     write_text_atomic(path, &body)
 }
 
@@ -135,7 +135,7 @@ fn take_map(root: &mut Map, name: &str) -> Map {
     }
 }
 
-/// serde_json 值 → serde_yml 值。集合级配置（brunoConfig）是以 JSON 在内存里流转的，
+/// serde_json 值 → serde_yaml 值。集合级配置（brunoConfig）是以 JSON 在内存里流转的，
 /// 落盘时要转成 YAML 节点。`null` 直接丢弃（调用方负责跳过），避免写出 `key: ~`。
 pub fn json_to_yaml(value: &J) -> Y {
     match value {
@@ -144,7 +144,7 @@ pub fn json_to_yaml(value: &J) -> Y {
         J::Number(n) => match (n.as_i64(), n.as_u64(), n.as_f64()) {
             (Some(i), _, _) => Y::Number(i.into()),
             (_, Some(u), _) => Y::Number(u.into()),
-            (_, _, Some(f)) => Y::Number(serde_yml::Number::from(f)),
+            (_, _, Some(f)) => Y::Number(serde_yaml::Number::from(f)),
             _ => Y::Null,
         },
         J::String(s) => Y::String(s.clone()),
@@ -310,7 +310,7 @@ fn merge_docs(root: &mut Map, docs: Option<&J>) {
         Some(J::Object(_)) => {
             root.insert(
                 key("docs"),
-                serde_yml::to_value(docs.unwrap()).unwrap_or(Y::Null),
+                serde_yaml::to_value(docs.unwrap()).unwrap_or(Y::Null),
             );
         }
         _ => {}
@@ -324,7 +324,7 @@ fn merge_docs(root: &mut Map, docs: Option<&J>) {
 /// 从一个请求 yml 生成前端树节点（新文件创建后用它回给前端 / 发事件）
 pub fn node_from_file(abs: &Path, root: &Path) -> Result<J, String> {
     let raw = std::fs::read_to_string(abs).map_err(|e| format!("读取请求失败：{e}"))?;
-    let req: HttpRequest = serde_yml::from_str(&raw).map_err(|e| format!("解析请求失败：{e}"))?;
+    let req: HttpRequest = serde_yaml::from_str(&raw).map_err(|e| format!("解析请求失败：{e}"))?;
     let filename = stem_of(abs);
     let name = req
         .info
@@ -736,7 +736,7 @@ pub fn save_security_config(pathname: &str, config: &J) -> Result<(), String> {
     let mut security = take_map(&mut settings, "security");
     if let Some(obj) = config.as_object() {
         for (name, value) in obj {
-            match serde_yml::to_value(value) {
+            match serde_yaml::to_value(value) {
                 Ok(y) => {
                     security.insert(key(name), y);
                 }

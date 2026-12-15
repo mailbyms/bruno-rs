@@ -10,10 +10,10 @@
 
 use crate::ops::{stable_uid, to_path, to_slash};
 use serde_json::{json, Value as J};
-use serde_yml::Value as Y;
+use serde_yaml::Value as Y;
 use std::path::{Path, PathBuf};
 
-type Map = serde_yml::Mapping;
+type Map = serde_yaml::Mapping;
 
 const ENV_EXT: &str = "yml";
 
@@ -51,7 +51,7 @@ fn var_to_disk(v: &J) -> Option<Y> {
         }
         Some(J::Object(_)) => {
             // 类型化值原样保留 { type, data }
-            if let Ok(y) = serde_yml::to_value(v.get("value").unwrap()) {
+            if let Ok(y) = serde_yaml::to_value(v.get("value").unwrap()) {
                 m.insert(Y::String("value".into()), y);
             }
         }
@@ -168,7 +168,7 @@ pub fn list(base: &str) -> Vec<J> {
     files.sort();
     for file in files {
         let Ok(raw) = std::fs::read_to_string(&file) else { continue };
-        let Ok(doc) = serde_yml::from_str::<Y>(&raw) else { continue };
+        let Ok(doc) = serde_yaml::from_str::<Y>(&raw) else { continue };
         out.push(env_to_ui(&file, &doc));
     }
     out
@@ -190,7 +190,7 @@ fn find_file(base: &str, name: &str) -> Option<PathBuf> {
             return Some(path);
         }
         let Ok(raw) = std::fs::read_to_string(&path) else { continue };
-        let Ok(doc) = serde_yml::from_str::<Y>(&raw) else { continue };
+        let Ok(doc) = serde_yaml::from_str::<Y>(&raw) else { continue };
         let parsed = doc
             .as_mapping()
             .and_then(|m| m.get(Y::String("name".into())))
@@ -232,7 +232,7 @@ fn write_env(file: &Path, env: &J) -> Result<(), String> {
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("创建环境目录失败：{e}"))?;
     }
-    let body = serde_yml::to_string(&Y::Mapping(doc)).map_err(|e| format!("序列化环境失败：{e}"))?;
+    let body = serde_yaml::to_string(&Y::Mapping(doc)).map_err(|e| format!("序列化环境失败：{e}"))?;
     std::fs::write(file, body).map_err(|e| format!("写入环境失败：{e}"))
 }
 
@@ -265,7 +265,7 @@ pub fn create(
     }
     write_env(&file, &env)?;
     let raw = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
-    let doc: Y = serde_yml::from_str(&raw).map_err(|e| e.to_string())?;
+    let doc: Y = serde_yaml::from_str(&raw).map_err(|e| e.to_string())?;
     Ok(env_to_ui(&file, &doc))
 }
 
@@ -278,7 +278,7 @@ pub fn save(base: &str, env: &J) -> Result<J, String> {
         .unwrap_or_else(|| env_dir(base).join(format!("{}.{ENV_EXT}", sanitize_filename(name))));
     write_env(&file, env)?;
     let raw = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
-    let doc: Y = serde_yml::from_str(&raw).map_err(|e| e.to_string())?;
+    let doc: Y = serde_yaml::from_str(&raw).map_err(|e| e.to_string())?;
     Ok(env_to_ui(&file, &doc))
 }
 
@@ -303,16 +303,16 @@ pub fn rename(base: &str, old_name: &str, new_name: &str) -> Result<J, String> {
         new_path = dir.join(format!("{stem}-{i}.{ENV_EXT}"));
     }
     let raw = std::fs::read_to_string(&old).map_err(|e| e.to_string())?;
-    let mut doc: Y = serde_yml::from_str(&raw).unwrap_or(Y::Mapping(Map::new()));
+    let mut doc: Y = serde_yaml::from_str(&raw).unwrap_or(Y::Mapping(Map::new()));
     if let Some(map) = doc.as_mapping_mut() {
         map.insert(Y::String("name".into()), Y::String(new_name.to_string()));
     }
-    let body = serde_yml::to_string(&doc).map_err(|e| e.to_string())?;
+    let body = serde_yaml::to_string(&doc).map_err(|e| e.to_string())?;
     std::fs::write(&new_path, body).map_err(|e| format!("重命名环境失败：{e}"))?;
     if new_path != old {
         std::fs::remove_file(&old).ok();
     }
-    let after: Y = serde_yml::from_str(&std::fs::read_to_string(&new_path).map_err(|e| e.to_string())?)
+    let after: Y = serde_yaml::from_str(&std::fs::read_to_string(&new_path).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
     Ok(env_to_ui(&new_path, &after))
 }
@@ -322,7 +322,7 @@ pub fn update_color(base: &str, name: &str, color: &str) -> Result<J, String> {
         return Err(format!("环境不存在：{name}"));
     };
     let raw = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
-    let mut doc: Y = serde_yml::from_str(&raw).unwrap_or(Y::Mapping(Map::new()));
+    let mut doc: Y = serde_yaml::from_str(&raw).unwrap_or(Y::Mapping(Map::new()));
     if let Some(map) = doc.as_mapping_mut() {
         if color.is_empty() {
             map.remove(Y::String("color".into()));
@@ -330,9 +330,9 @@ pub fn update_color(base: &str, name: &str, color: &str) -> Result<J, String> {
             map.insert(Y::String("color".into()), Y::String(color.to_string()));
         }
     }
-    let body = serde_yml::to_string(&doc).map_err(|e| e.to_string())?;
+    let body = serde_yaml::to_string(&doc).map_err(|e| e.to_string())?;
     std::fs::write(&file, body).map_err(|e| e.to_string())?;
-    let after: Y = serde_yml::from_str(&std::fs::read_to_string(&file).map_err(|e| e.to_string())?)
+    let after: Y = serde_yaml::from_str(&std::fs::read_to_string(&file).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
     Ok(env_to_ui(&file, &after))
 }
@@ -342,7 +342,7 @@ pub fn save_extends(base: &str, name: &str, extends: &str) -> Result<J, String> 
         return Err(format!("环境不存在：{name}"));
     };
     let raw = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
-    let mut doc: Y = serde_yml::from_str(&raw).unwrap_or(Y::Mapping(Map::new()));
+    let mut doc: Y = serde_yaml::from_str(&raw).unwrap_or(Y::Mapping(Map::new()));
     if let Some(map) = doc.as_mapping_mut() {
         if extends.is_empty() {
             map.remove(Y::String("extends".into()));
@@ -350,9 +350,9 @@ pub fn save_extends(base: &str, name: &str, extends: &str) -> Result<J, String> 
             map.insert(Y::String("extends".into()), Y::String(extends.to_string()));
         }
     }
-    let body = serde_yml::to_string(&doc).map_err(|e| e.to_string())?;
+    let body = serde_yaml::to_string(&doc).map_err(|e| e.to_string())?;
     std::fs::write(&file, body).map_err(|e| e.to_string())?;
-    let after: Y = serde_yml::from_str(&std::fs::read_to_string(&file).map_err(|e| e.to_string())?)
+    let after: Y = serde_yaml::from_str(&std::fs::read_to_string(&file).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
     Ok(env_to_ui(&file, &after))
 }
@@ -544,7 +544,7 @@ pub fn save_by_uid(base: &str, uid: &str, env: &J) -> Result<J, String> {
     let file = path_by_uid(base, uid).ok_or_else(|| format!("环境不存在：{uid}"))?;
     write_env(&file, env)?;
     let raw = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
-    let doc: Y = serde_yml::from_str(&raw).map_err(|e| e.to_string())?;
+    let doc: Y = serde_yaml::from_str(&raw).map_err(|e| e.to_string())?;
     Ok(env_to_ui(&file, &doc))
 }
 
@@ -568,7 +568,7 @@ pub fn rename_by_uid(base: &str, uid: &str, new_name: &str) -> Result<J, String>
 pub fn copy_by_uid(base: &str, uid: &str, new_name: &str) -> Result<J, String> {
     let file = path_by_uid(base, uid).ok_or_else(|| format!("环境不存在：{uid}"))?;
     let raw = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
-    let doc: Y = serde_yml::from_str(&raw).map_err(|e| e.to_string())?;
+    let doc: Y = serde_yaml::from_str(&raw).map_err(|e| e.to_string())?;
     let current = env_to_ui(&file, &doc);
     create(
         base,

@@ -19,6 +19,7 @@ use tauri::{AppHandle, Emitter, Runtime};
 pub const ACTION_OPEN_COLLECTION: &str = "open-collection";
 pub const ACTION_PREFERENCES: &str = "preferences";
 pub const ACTION_TOGGLE_DEVTOOLS: &str = "toggle-devtools";
+pub const ACTION_TOGGLE_ALL_COLLECTIONS: &str = "toggle-all-collections";
 pub const ACTION_RESET_ZOOM: &str = "reset-zoom";
 pub const ACTION_ZOOM_IN: &str = "zoom-in";
 pub const ACTION_ZOOM_OUT: &str = "zoom-out";
@@ -43,6 +44,8 @@ pub fn build_macos_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<tauri::
     let preferences = MenuItemBuilder::with_id(ACTION_PREFERENCES, "偏好设置")
         .accelerator("Cmd+,")
         .build(app)?;
+    let toggle_all_collections =
+        MenuItemBuilder::with_id(ACTION_TOGGLE_ALL_COLLECTIONS, "全部展开/全部折叠").build(app)?;
     let devtools = MenuItemBuilder::with_id(ACTION_TOGGLE_DEVTOOLS, "开发者工具")
         .accelerator("Alt+Cmd+I")
         .build(app)?;
@@ -88,6 +91,8 @@ pub fn build_macos_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<tauri::
         .build()?;
 
     let view_menu = SubmenuBuilder::new(app, "视图")
+        .item(&toggle_all_collections)
+        .separator()
         .item(&devtools)
         .separator()
         .item(&reset_zoom)
@@ -121,7 +126,11 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: tauri::menu::Men
         }
         // 缩放与开发者工具交给前端：缩放要同步 `display.zoomPercentage` 偏好，
         // 只改 webview 不改偏好会让设置页与菜单状态对不上。
-        ACTION_TOGGLE_DEVTOOLS | ACTION_RESET_ZOOM | ACTION_ZOOM_IN | ACTION_ZOOM_OUT => {
+        ACTION_TOGGLE_DEVTOOLS
+        | ACTION_TOGGLE_ALL_COLLECTIONS
+        | ACTION_RESET_ZOOM
+        | ACTION_ZOOM_IN
+        | ACTION_ZOOM_OUT => {
             let _ = app.emit("main:menu-command", id);
         }
         ACTION_REPOSITORY => {

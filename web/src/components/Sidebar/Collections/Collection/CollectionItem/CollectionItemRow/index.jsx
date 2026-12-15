@@ -249,7 +249,8 @@ const CollectionItemRow = ({
         workspaces,
         activeWorkspace,
         collectionSortOrder,
-        searchText
+        searchText,
+        favoriteCollectionPaths: store.getState().app?.preferences?.collections?.favoritePaths || []
       });
 
       // Filter out items that can't be dropped on this target
@@ -812,7 +813,7 @@ const CollectionItemRow = ({
 
             <div className="ml-1 flex w-full h-full items-center overflow-hidden">
               <CollectionItemIcon item={item} />
-              <span className="item-name" title={item.name}>
+              <span className="item-name" title={item.name} data-no-translate>
                 {item.name}
               </span>
               <InvalidFilesBadge count={invalidItemCount} collectionUid={collectionUid} rowUid={item.uid} />

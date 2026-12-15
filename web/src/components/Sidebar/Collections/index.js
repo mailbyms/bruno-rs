@@ -13,8 +13,10 @@ import { CollectionItemDragPreview } from './Collection/CollectionItem/Collectio
 import useBulkActionsMenu from 'hooks/useBulkActionsMenu';
 import useDebounce from 'hooks/useDebounce';
 import useSidebarAutoReveal from 'hooks/useSidebarAutoReveal';
+import useSidebarTreeKeyboardNavigation from 'hooks/useSidebarTreeKeyboardNavigation';
 import BulkActionsMenu from 'components/Sidebar/Collections/BulkActionsMenu';
 import { selectCollections, selectCollectionSortOrder, selectSelectedSidebarUids } from 'src/selectors/collections';
+import { getFavoriteCollectionPaths } from 'utils/collections/favorites';
 
 const isEmptyQuery = (value) => typeof value === 'string' && value.trim() === '';
 
@@ -25,6 +27,11 @@ const Collections = ({ showSearch, isCreatingCollection, onCreateClick, onDismis
   const collections = useSelector(selectCollections);
   const collectionSortOrder = useSelector(selectCollectionSortOrder);
   const selectedSidebarUids = useSelector(selectSelectedSidebarUids);
+  const preferences = useSelector((state) => state.app.preferences);
+  const favoriteCollectionPaths = useMemo(
+    () => getFavoriteCollectionPaths(preferences),
+    [preferences]
+  );
   const workspaces = useSelector((state) => state.workspaces.workspaces);
   const activeWorkspaceUid = useSelector((state) => state.workspaces.activeWorkspaceUid);
   const dispatch = useDispatch();
@@ -40,8 +47,15 @@ const Collections = ({ showSearch, isCreatingCollection, onCreateClick, onDismis
   // a "ghost" git-backed entry whose local folder is missing (rendered via
   // <GitRemoteCollectionRow /> so the user can click to clone it).
   const sidebarEntries = useMemo(
-    () => buildSidebarEntries({ collections, workspaces, activeWorkspace, collectionSortOrder }),
-    [activeWorkspace, collections, workspaces, collectionSortOrder]
+    () =>
+      buildSidebarEntries({
+        collections,
+        workspaces,
+        activeWorkspace,
+        collectionSortOrder,
+        favoriteCollectionPaths
+      }),
+    [activeWorkspace, collections, workspaces, collectionSortOrder, favoriteCollectionPaths]
   );
 
   // Flatten the tree into ordered rows. itemsByUid / collectionsByUid resolve a row's live object.
@@ -97,6 +111,12 @@ const Collections = ({ showSearch, isCreatingCollection, onCreateClick, onDismis
   }, [selectionInfo]);
 
   useSidebarAutoReveal({ rowIndexByItemUid, rowIndexByCollectionUid, sidebarEntries, virtuosoRef, scrollerRef });
+  const handleTreeKeyDown = useSidebarTreeKeyboardNavigation({
+    rows,
+    itemsByUid,
+    collectionsByUid,
+    virtuosoRef
+  });
 
   // Clear multi-selection only when clicking the bare scroller background.
   // The `contains` guard ignores events propagated from portaled menus/modals in <body>.
@@ -139,6 +159,7 @@ const Collections = ({ showSearch, isCreatingCollection, onCreateClick, onDismis
       <div
         className="collections-list flex flex-col flex-1 overflow-hidden"
         onClick={handleContainerClick}
+        onKeyDown={handleTreeKeyDown}
       >
         <Virtuoso
           ref={virtuosoRef}
@@ -149,8 +170,9 @@ const Collections = ({ showSearch, isCreatingCollection, onCreateClick, onDismis
           computeItemKey={(_, row) => row.id}
           defaultItemHeight={26}
           increaseViewportBy={{ top: 400, bottom: 600 }}
-          itemContent={(_, row) => (
+          itemContent={(index, row) => (
             <SidebarRow
+              rowIndex={index}
               row={row}
               searchText={debouncedSearchText}
               openBulkMenu={openBulkMenu}

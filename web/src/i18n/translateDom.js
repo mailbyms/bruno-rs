@@ -742,7 +742,12 @@ const WORDS = {
 };
 
 const ATTRS = ['placeholder', 'title', 'aria-label', 'alt'];
-const SKIP_SELECTOR = '[data-no-translate], [contenteditable="true"], .cm-editor, .CodeMirror, .monaco-editor, pre, code, textarea, script, style';
+// `.ProseMirror`（富文本文档编辑器）里的文本是文档内容而非界面文案：
+// 预览态 contenteditable="false" 不在上面的跳过范围内，一旦把占位文档/用户文档
+// 的文本节点直接改写（例如 79 字符的英文占位文案缩成 33 字符中文），ProseMirror
+// 认为的文档长度与 DOM 文本节点长度就不再一致，点击空白区域同步选区时
+// Selection.extend 会抛出 IndexSizeError（offset 超出文本节点长度）。
+const SKIP_SELECTOR = '[data-no-translate], [contenteditable="true"], .ProseMirror, .cm-editor, .CodeMirror, .monaco-editor, pre, code, textarea, script, style';
 
 const sourceOf = new WeakMap(); // node -> 原文
 const translatedOf = new WeakMap(); // node -> 译文（文本节点）或 Map<attr, 译文>

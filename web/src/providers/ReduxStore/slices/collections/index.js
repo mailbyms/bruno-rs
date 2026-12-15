@@ -6,6 +6,7 @@ import { hexy as hexdump } from 'hexy';
 import {
   areItemsTheSameExceptSeqUpdate,
   collapseAllItemsInCollection,
+  expandAllItemsInCollection,
   deleteItemInCollection,
   deleteItemInCollectionByPathname,
   findCollectionByPathname,
@@ -294,6 +295,13 @@ export const collectionsSlice = createSlice({
       const collection = findCollectionByUid(state.collections, collectionUid);
       if (collection) {
         collapseAllItemsInCollection(collection);
+      }
+    },
+    expandFullCollection: (state, action) => {
+      const { collectionUid } = action.payload;
+      const collection = findCollectionByUid(state.collections, collectionUid);
+      if (collection) {
+        expandAllItemsInCollection(collection);
       }
     },
     updateCollectionMountStatus: (state, action) => {
@@ -4456,6 +4464,7 @@ export const {
   clearEnvironmentsDraft,
   newEphemeralHttpRequest,
   collapseFullCollection,
+  expandFullCollection,
   toggleCollection,
   expandCollection,
   collapseCollection,

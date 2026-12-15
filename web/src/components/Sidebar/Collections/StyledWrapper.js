@@ -17,6 +17,14 @@ const Wrapper = styled.div`
     overflow-y: auto;
     overflow-x: hidden;
 
+    [data-sidebar-row]:focus {
+      outline: 1px solid ${(props) => props.theme.sidebar.collection.item.focusBorder};
+      outline-offset: -1px;
+    }
+
+    [data-sidebar-row]:focus:focus-visible {
+      outline: 1px solid ${(props) => props.theme.sidebar.collection.item.focusBorder};
+    }
   }
 `;
 

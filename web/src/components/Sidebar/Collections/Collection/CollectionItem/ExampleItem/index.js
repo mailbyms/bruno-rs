@@ -250,7 +250,7 @@ const ExampleItem = ({ example, item, collection, depth, searchText, openBulkMen
       >
         <div style={{ width: 16, minWidth: 16 }}></div>
         <ExampleIcon size={16} color="currentColor" className="example-icon mr-1 flex-shrink-0" />
-        <span className="item-name truncate">{example.name}</span>
+        <span className="item-name truncate" data-no-translate>{example.name}</span>
       </div>
       {!isMultiSelected && (
         <div className="menu-icon pr-2">

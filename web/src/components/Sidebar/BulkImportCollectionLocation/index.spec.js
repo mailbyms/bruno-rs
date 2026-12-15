@@ -343,10 +343,14 @@ describe('BulkImportCollectionLocation check for spec updates', () => {
     openConfiguration();
     fireEvent.click(specUpdatesCheckbox());
 
-    const [collections] = await submitImport();
+    fireEvent.click(screen.getByText('Import'));
+    fireEvent.click(await screen.findByText('继续导入'));
+    await waitFor(() => expect(importCollection).toHaveBeenCalledTimes(1));
 
-    expect(collections[0].name).toBe('Orders API 1');
-    expect(collections[0].brunoConfig.name).toBe('Orders API 1');
+    const [collections, , options] = importCollection.mock.calls[0];
+    expect(collections[0].name).toBe('Orders API-2');
+    expect(collections[0].brunoConfig.name).toBe('Orders API-2');
+    expect(options.existingNames).toEqual(['Orders API']);
   });
 });
 

@@ -36,7 +36,7 @@ import {
   streamDataReceived,
   setDotEnvVariables
 } from 'providers/ReduxStore/slices/collections';
-import { collectionAddEnvFileEvent, openCollectionEvent, hydrateCollectionWithUiStateSnapshot, persistActiveEnvironment, collectionVariablesUpdateEvent } from 'providers/ReduxStore/slices/collections/actions';
+import { collectionAddEnvFileEvent, openCollectionEvent, hydrateCollectionWithUiStateSnapshot, persistActiveEnvironment, collectionVariablesUpdateEvent, toggleAllCollectionsExpanded } from 'providers/ReduxStore/slices/collections/actions';
 import {
   workspaceOpenedEvent,
   workspaceConfigUpdatedEvent,
@@ -166,6 +166,10 @@ const useIpcEvents = () => {
     const removeMenuCommandListener = ipcRenderer.on('main:menu-command', (command) => {
       if (command === 'toggle-devtools') {
         ipcRenderer.invoke('renderer:toggle-devtools');
+        return;
+      }
+      if (command === 'toggle-all-collections') {
+        dispatch(toggleAllCollectionsExpanded());
         return;
       }
       if (!['reset-zoom', 'zoom-in', 'zoom-out'].includes(command)) return;

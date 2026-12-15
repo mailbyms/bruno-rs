@@ -7,6 +7,8 @@ import Modal from 'components/Modal';
 import Portal from 'components/Portal';
 import { useApp } from 'providers/App';
 import { savePreferences } from 'providers/ReduxStore/slices/app';
+import { toggleAllCollectionsExpanded } from 'providers/ReduxStore/slices/collections/actions';
+import { getWorkspaceCollections } from 'utils/collections';
 import { currentZoomPercentage, nextZoomPercentage, withZoomPercentage } from 'utils/common/zoom';
 import StyledWrapper from './StyledWrapper';
 
@@ -37,6 +39,13 @@ const AppMenu = () => {
   const { version } = useApp();
   const dispatch = useDispatch();
   const preferences = useSelector((state) => state.app.preferences);
+  const allCollectionsCollapsed = useSelector((state) => {
+    const { collections } = state.collections;
+    const { workspaces, activeWorkspaceUid } = state.workspaces;
+    const activeWorkspace = workspaces.find((w) => w.uid === activeWorkspaceUid);
+    const workspaceCollections = getWorkspaceCollections({ collections, workspaces, activeWorkspace });
+    return workspaceCollections.length > 0 && workspaceCollections.every((collection) => collection.collapsed);
+  });
 
   // 缩放以 preferences.display.zoomPercentage 为准，实际应用由 AppProvider 统一处理
   const handleZoom = useCallback(
@@ -94,6 +103,12 @@ const AppMenu = () => {
         label: '视图',
         items: [
           {
+            id: 'toggle-all-collections',
+            label: allCollectionsCollapsed ? '全部展开' : '全部折叠',
+            onClick: () => dispatch(toggleAllCollectionsExpanded())
+          },
+          { type: 'divider', id: 'view-div-collections' },
+          {
             id: 'toggle-devtools',
             label: '开发者工具',
             rightSection: shortcut('Ctrl+Shift+I'),
@@ -133,7 +148,7 @@ const AppMenu = () => {
         items: [{ id: 'about', label: '关于 Bruno RS', onClick: () => setAboutOpen(true) }]
       }
     ],
-    [ipcRenderer, handleZoom]
+    [ipcRenderer, handleZoom, allCollectionsCollapsed, dispatch]
   );
 
   // 菜单展开时用 ←/→ 在菜单栏里横向切换（↑/↓/Enter/Esc 由 MenuDropdown 自己处理）

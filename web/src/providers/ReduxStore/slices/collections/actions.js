@@ -87,6 +87,8 @@ import {
   toggleCollection,
   expandCollection,
   expandItem,
+  collapseFullCollection,
+  expandFullCollection,
   setSidebarSelection
 } from './index';
 
@@ -111,6 +113,7 @@ import {
   mergeHeaders,
   isPathOrDescendant,
   isCollectionItemCollapsed,
+  getWorkspaceCollections,
   recursivelyGetAllItemUids
 } from 'utils/collections/index';
 import { sanitizeName } from 'utils/common/regex';
@@ -2890,7 +2893,13 @@ export const selectSidebarRange = ({ uid, searchText }) => (dispatch, getState) 
   const { workspaces, activeWorkspaceUid } = state.workspaces;
   const activeWorkspace = workspaces.find((w) => w.uid === activeWorkspaceUid) || workspaces.find((w) => w.type === 'default');
 
-  const sidebarEntries = buildSidebarEntries({ collections, workspaces, activeWorkspace, collectionSortOrder });
+  const sidebarEntries = buildSidebarEntries({
+    collections,
+    workspaces,
+    activeWorkspace,
+    collectionSortOrder,
+    favoriteCollectionPaths: state.app?.preferences?.collections?.favoritePaths || []
+  });
   const visibleUids = getVisibleSidebarUidsInOrder({ sidebarEntries, searchText });
 
   const clickedIndex = visibleUids.indexOf(uid);
@@ -3401,7 +3410,8 @@ export const importCollection = (collection, collectionLocation, options = {}) =
 
       const result = await ipcRenderer.invoke('renderer:import-collection', collection, collectionLocation, {
         format: options.format || DEFAULT_COLLECTION_FORMAT,
-        rawOpenAPISpecs: options.rawOpenAPISpecs
+        rawOpenAPISpecs: options.rawOpenAPISpecs,
+        existingNames: options.existingNames || []
       });
       const importedPaths = result.success.items;
 
@@ -3438,6 +3448,49 @@ export const importCollectionFromZip = (zipFilePath, collectionLocation) => asyn
   }
 
   return collectionPath;
+};
+
+/**
+ * 视图菜单的「全部展开 / 全部折叠」：若当前工作区集合已全部折叠则全部展开，
+ * 否则全部折叠（带出所有子文件夹与响应示例）。展开前先挂载未加载的集合，
+ * 否则它们没有 items 可展示。
+ */
+export const toggleAllCollectionsExpanded = () => async (dispatch, getState) => {
+  const state = getState();
+  const activeWorkspace = state.workspaces.workspaces.find(
+    (w) => w.uid === state.workspaces.activeWorkspaceUid
+  );
+  const collections = getWorkspaceCollections({
+    collections: state.collections.collections,
+    workspaces: state.workspaces.workspaces,
+    activeWorkspace
+  });
+  if (!collections.length) return;
+
+  const allCollapsed = collections.every((c) => c.collapsed);
+  const shouldCollapse = !allCollapsed;
+
+  for (const collection of collections) {
+    if (!shouldCollapse && collection.mountStatus !== 'mounted' && collection.mountStatus !== 'mounting') {
+      try {
+        await dispatch(
+          mountCollection({
+            collectionUid: collection.uid,
+            collectionPathname: collection.pathname,
+            brunoConfig: collection.brunoConfig
+          })
+        );
+      } catch (err) {
+        console.error('Failed to mount collection while expanding all', err);
+      }
+    }
+
+    dispatch(
+      shouldCollapse
+        ? collapseFullCollection({ collectionUid: collection.uid })
+        : expandFullCollection({ collectionUid: collection.uid })
+    );
+  }
 };
 
 /**

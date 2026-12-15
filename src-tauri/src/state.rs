@@ -820,7 +820,7 @@ fn collection_json(collection: &WorkspaceCollection) -> serde_json::Value {
 fn read_workspace_yaml(dir: &std::path::Path) -> Option<(String, Vec<WorkspaceCollection>, String)> {
     let file = dir.join("workspace.yml");
     let raw = std::fs::read_to_string(&file).ok()?;
-    let doc: serde_yml::Value = serde_yml::from_str(&raw).ok()?;
+    let doc: serde_yaml::Value = serde_yaml::from_str(&raw).ok()?;
     let name = doc
         .get("name")
         .and_then(|v| v.as_str())
@@ -862,24 +862,24 @@ fn write_workspace_yaml(entry: &WorkspaceEntry) {
     if std::fs::create_dir_all(dir).is_err() {
         return;
     }
-    let mut map = serde_yml::Mapping::new();
+    let mut map = serde_yaml::Mapping::new();
     map.insert("name".into(), entry.name.clone().into());
     map.insert("type".into(), "workspace".into());
     let mut list = Vec::new();
     for collection in &entry.collections {
-        let mut item = serde_yml::Mapping::new();
+        let mut item = serde_yaml::Mapping::new();
         item.insert("name".into(), collection.name.clone().into());
         item.insert("path".into(), collection.path.clone().into());
         if let Some(remote) = &collection.remote {
             item.insert("remote".into(), remote.clone().into());
         }
-        list.push(serde_yml::Value::Mapping(item));
+        list.push(serde_yaml::Value::Mapping(item));
     }
-    map.insert("collections".into(), serde_yml::Value::Sequence(list));
+    map.insert("collections".into(), serde_yaml::Value::Sequence(list));
     if !entry.docs.is_empty() {
         map.insert("docs".into(), entry.docs.clone().into());
     }
-    if let Ok(body) = serde_yml::to_string(&serde_yml::Value::Mapping(map)) {
+    if let Ok(body) = serde_yaml::to_string(&serde_yaml::Value::Mapping(map)) {
         let _ = std::fs::write(dir.join("workspace.yml"), body);
     }
 }

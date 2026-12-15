@@ -157,7 +157,7 @@ const ExampleTab = ({ tab, collection }) => {
         }}
       >
         <ExampleIcon size={14} color="currentColor" className="example-icon flex-shrink-0" />
-        <span className="tab-name ml-1" title={example.name}>
+        <span className="tab-name ml-1" title={example.name} data-no-translate>
           {example.name}
         </span>
       </div>

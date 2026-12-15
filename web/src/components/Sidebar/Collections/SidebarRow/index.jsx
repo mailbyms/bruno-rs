@@ -99,12 +99,16 @@ const renderRow = (props) => {
 };
 
 const SidebarRow = (props) => {
-  const { row } = props;
+  const { row, rowIndex } = props;
   const inner = renderRow(props);
   if (inner === null) return null;
   return (
     <div
       data-sidebar-row
+      data-sidebar-row-index={rowIndex}
+      data-row-kind={row.kind}
+      data-row-depth={row.depth}
+      tabIndex={-1}
       data-row-uid={row.exampleUid || row.itemUid || row.collectionUid || undefined}
       data-collection-id={row.collectionId || undefined}
       data-collection-uid={row.collectionUid || undefined}
@@ -121,7 +125,8 @@ const areEqual = (prev, next) => {
   const a = prev.row;
   const b = next.row;
   return (
-    a.kind === b.kind
+    prev.rowIndex === next.rowIndex
+    && a.kind === b.kind
     && a.id === b.id
     && a.depth === b.depth
     && a.itemUid === b.itemUid
