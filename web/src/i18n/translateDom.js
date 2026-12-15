@@ -656,6 +656,39 @@ const PHRASES = {
   'Collection or workspace not found': '找不到该集合或工作区',
   'Only the workspace entry will be removed; nothing is deleted.': '只会移除工作区记录，不会删除任何文件。',
 
+  // 移除集合确认弹窗（RemoveCollections）
+  'Are you sure you want to close the following collection in Bruno?': '确定要关闭 Bruno 中的以下集合吗？',
+  'It will still be available in the filesystem at the above location and can be re-opened later.':
+    '文件仍保留在上面的位置，稍后可以重新打开。',
+  'They will still be available in the filesystem at the above location and can be re-opened later.':
+    '文件仍保留在上面的位置，稍后可以重新打开。',
+  'Collection not found': '找不到集合',
+  'Collections removed from workspace': '集合已从工作区移除',
+
+  // 未保存草稿确认弹窗（ConfirmCollectionCloseDrafts）
+  'Save and Remove': '保存并移除',
+  'Remove without saving': '不保存并移除',
+  'Discard All and Remove': '放弃全部并移除',
+  'Save All and Remove': '全部保存并移除',
+  'Please save or discard transient requests first': '请先保存或放弃临时请求',
+  'Failed to save drafts!': '保存草稿失败！',
+  'These requests need to be saved individually before closing the collection.':
+    '这些请求需要在关闭集合前逐个保存。',
+  'with unsaved changes will also be saved.': '有未保存更改，也会一并保存。',
+  'item.': '项。',
+  'items.': '项。',
+  'Folder is missing': '文件夹不存在',
+
+  // 工作区 / 概览页集合操作的 toast
+  'Failed to remove the collection from the workspace': '从工作区移除集合失败',
+  'An error occurred while removing the collection': '移除集合时出错',
+  'Error opening the folder': '打开文件夹失败',
+  'Cannot rename collections that are not cloned yet': '未克隆的集合不能重命名',
+  'Please clone this collection first before sharing it': '分享前请先克隆该集合',
+  'Cannot connect a Git remote to a collection that is not present locally': '本地不存在的集合无法连接 Git 远端',
+  'Git URL copied': 'Git 地址已复制',
+  'Failed to copy URL': '复制地址失败',
+
   // 「是 / 否」只在明确的二元选项里才这么翻，别让 no 在句子里变成「否」
   'Yes': '是',
   'No': '否'
@@ -690,6 +723,7 @@ const WORDS = {
   cache: '缓存', model: '模型', models: '模型', certificate: '证书', file: '文件',
   files: '文件', format: '格式', selected: '已选中', optional: '可选', required: '必填',
   example: '示例', examples: '示例', confirm: '确认', unsaved: '未保存的', changes: '更改',
+  item: '项', items: '项', folders: '文件夹', saved: '已保存',
   permanently: '永久', deletes: '删除', existing: '已有', current: '当前', active: '活动',
   disabled: '已禁用', enabled: '已启用', new: '新建', folder: '文件夹',
   console: '控制台', terminal: '终端', performance: '性能', debug: '调试',
@@ -763,7 +797,23 @@ const COUNT_PATTERNS = [
   [/^Open headers in (collection|folder) “(.+)”$/, (match, kind, name) => `打开${kind === 'folder' ? '文件夹' : '集合'}“${name}”的请求头`],
   // 默认位置扫描结果（单复数由调用方拼好）
   [/^Added (\d+) collections?$/, '$1 个集合已添加'],
-  [/^Added (\d+) collections?, (\d+) could not be opened$/, '$1 个集合已添加，$2 个无法打开']
+  [/^Added (\d+) collections?, (\d+) could not be opened$/, '$1 个集合已添加，$2 个无法打开'],
+  // 移除集合确认（带数量）
+  [/^Are you sure you want to close all (\d+) collections from this workspace\?$/, (match, n) => `确定要从当前工作区移除这 ${n} 个集合吗？`],
+  [/^(\d+) Collections? removed from workspace$/, '$1 个集合已从工作区移除'],
+  [/^Failed to remove: (.+)$/, '移除失败：$1'],
+  [/^Error removing collection (.+)$/, '移除集合 $1 失败'],
+  [/^Removed "(.+)" from the workspace$/, '已将“$1”从工作区移除'],
+  [/^Collection "(.+)" could not be opened$/, '集合“$1”无法打开'],
+  [/^Collection "(.+)" needs to be cloned first$/, '集合“$1”需要先克隆'],
+  [/^Collection "(.+)" does not exist on disk$/, '磁盘上不存在集合“$1”'],
+  // 未保存草稿确认弹窗里的动态行
+  [/^Saved Requests? \((\d+)\)$/, '已保存的请求（$1）'],
+  [/^Transient Requests? \((\d+)\)$/, '临时请求（$1）'],
+  [/^Other Changes \((\d+)\)$/, '其他更改（$1）'],
+  [/^\.\.\.(\d+) additional requests? not shown$/, '……另有 $1 个请求未显示'],
+  [/^(\d+) folders?$/, '$1 个文件夹'],
+  [/^(\d+) collections?$/, '$1 个集合']
 ];
 
 // 域名 / IPv4（可带端口）/ 以斜杠开头的 URL 路径：这些是数据，不是界面文案

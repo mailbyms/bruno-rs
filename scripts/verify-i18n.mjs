@@ -124,7 +124,38 @@ const cases = [
   ['Copied to clipboard', '已复制到剪贴板'],
   ['Could not copy the code', '无法复制代码'],
   ['Cookie added successfully', 'Cookie 已添加'],
-  ['All shortcuts have been reset to default', '所有快捷键已恢复默认']
+  ['All shortcuts have been reset to default', '所有快捷键已恢复默认'],
+  // 移除集合确认弹窗（截图里整段英文的那两句）
+  ['Are you sure you want to close the following collection in Bruno?', '确定要关闭 Bruno 中的以下集合吗？'],
+  ['Are you sure you want to close all 3 collections from this workspace?', '确定要从当前工作区移除这 3 个集合吗？'],
+  ['It will still be available in the filesystem at the above location and can be re-opened later.',
+    '文件仍保留在上面的位置，稍后可以重新打开。'],
+  ['They will still be available in the filesystem at the above location and can be re-opened later.',
+    '文件仍保留在上面的位置，稍后可以重新打开。'],
+  ['Collection not found', '找不到集合'],
+  ['2 Collections removed from workspace', '2 个集合已从工作区移除'],
+  ['Failed to remove: demo', '移除失败：demo'],
+  ['Error removing collection demo', '移除集合 demo 失败'],
+  // 未保存草稿确认弹窗
+  ['Save and Remove', '保存并移除'],
+  ['Remove without saving', '不保存并移除'],
+  ['Discard All and Remove', '放弃全部并移除'],
+  ['Save All and Remove', '全部保存并移除'],
+  ['Please save or discard transient requests first', '请先保存或放弃临时请求'],
+  ['These requests need to be saved individually before closing the collection.',
+    '这些请求需要在关闭集合前逐个保存。'],
+  ['Saved Request (2)', '已保存的请求（2）'],
+  ['Transient Requests (3)', '临时请求（3）'],
+  ['Other Changes (2)', '其他更改（2）'],
+  ['...3 additional requests not shown', '……另有 3 个请求未显示'],
+  ['2 folders', '2 个文件夹'],
+  ['items.', '项。'],
+  // 概览页 / 工作区集合操作 toast
+  ['Collection "demo" could not be opened', '集合“demo”无法打开'],
+  ['Collection "demo" does not exist on disk', '磁盘上不存在集合“demo”'],
+  ['Removed "demo" from the workspace', '已将“demo”从工作区移除'],
+  ['Error opening the folder', '打开文件夹失败'],
+  ['Failed to copy URL', '复制地址失败']
 ];
 
 let failed = 0;

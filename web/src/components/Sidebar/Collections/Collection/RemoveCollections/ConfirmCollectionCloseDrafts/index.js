@@ -134,7 +134,7 @@ const ConfirmCollectionCloseDrafts = ({ onClose, collectionUids }) => {
           {currentRequestDrafts.length > 0 && (
             <div className="mt-4">
               <p className="text-sm font-medium mb-2">
-                Saved {pluralizeWord('Request', currentRequestDrafts.length)} ({currentRequestDrafts.length})
+                {`Saved ${pluralizeWord('Request', currentRequestDrafts.length)} (${currentRequestDrafts.length})`}
               </p>
               <ul className="ml-2">
                 {currentRequestDrafts.slice(0, MAX_UNSAVED_REQUESTS_TO_SHOW).map((item) => {
@@ -147,8 +147,7 @@ const ConfirmCollectionCloseDrafts = ({ onClose, collectionUids }) => {
               </ul>
               {currentRequestDrafts.length > MAX_UNSAVED_REQUESTS_TO_SHOW && (
                 <p className="ml-2 mt-1 text-xs draft-list-item">
-                  ...{currentRequestDrafts.length - MAX_UNSAVED_REQUESTS_TO_SHOW} additional{' '}
-                  {pluralizeWord('request', currentRequestDrafts.length - MAX_UNSAVED_REQUESTS_TO_SHOW)} not shown
+                  {`...${currentRequestDrafts.length - MAX_UNSAVED_REQUESTS_TO_SHOW} additional ${pluralizeWord('request', currentRequestDrafts.length - MAX_UNSAVED_REQUESTS_TO_SHOW)} not shown`}
                 </p>
               )}
             </div>
@@ -158,7 +157,7 @@ const ConfirmCollectionCloseDrafts = ({ onClose, collectionUids }) => {
           {otherDraftsCount > 0 && (
             <div className="mt-4">
               <p className="text-sm font-medium mb-2">
-                Other Changes ({otherDraftsCount})
+                {`Other Changes (${otherDraftsCount})`}
               </p>
               <p className="ml-2 text-xs text-muted">
                 {currentFolderDrafts.length > 0 && `${currentFolderDrafts.length} ${pluralizeWord('folder', currentFolderDrafts.length)}`}
@@ -173,7 +172,7 @@ const ConfirmCollectionCloseDrafts = ({ onClose, collectionUids }) => {
           {currentTransientDrafts.length > 0 && (
             <div className="mt-4">
               <p className="text-sm font-medium mb-2">
-                Transient {pluralizeWord('Request', currentTransientDrafts.length)} ({currentTransientDrafts.length})
+                {`Transient ${pluralizeWord('Request', currentTransientDrafts.length)} (${currentTransientDrafts.length})`}
               </p>
               <p className="text-xs transient-hint mb-3">
                 These requests need to be saved individually before closing the collection.
