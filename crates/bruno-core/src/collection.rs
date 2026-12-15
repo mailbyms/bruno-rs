@@ -198,6 +198,9 @@ fn scan_dir(
                 relative_path(root, &entry),
                 FOLDER_FILE.into(),
             );
+            // uid 必须全局唯一：两个集合同名同层级的文件夹（如都有「叙简/」）若用集合内
+            // 相对路径做种子会撞成同一个 uid，前端按 uid 去重的 Tab 会把它们当成同一个
+            node.uid = crate::ops::stable_uid(&crate::ops::to_slash(&entry));
             node.seq = seq;
             node.tags = tags;
             if !defaults.headers.is_empty() || defaults.auth.is_some() {
@@ -296,7 +299,10 @@ fn load_request_file(path: &Path, root: &Path) -> Result<RequestFile, String> {
     let pathname = relative_path(root, path);
     let kind = request.kind().to_string();
     Ok(RequestFile {
-        uid: crate::ops::stable_uid(&pathname),
+        // uid 种子用完整路径，不能用集合内相对路径：不同集合下的同名请求（如都叫
+        // 「登录.yml」）相对路径一样，会得到同一个 uid，前端按 uid 去重的 Tab 就会把
+        // 后点的那个当成已打开的标签，只是切过去、不新开
+        uid: crate::ops::stable_uid(&crate::ops::to_slash(path)),
         pathname,
         filename: path
             .file_name()
@@ -756,5 +762,53 @@ mod scan_tests {
         let base = std::env::temp_dir().join("bruno-scan-missing-dir");
         let _ = std::fs::remove_dir_all(&base);
         assert!(scan_collection_dirs(&base).is_err());
+    }
+
+    const MIN_REQUEST: &str = "info:\n  name: 登录\n  type: http\n  seq: 1\nhttp:\n  method: GET\n  url: http://localhost\n";
+
+    /// 两个集合里同名、同层级的请求/文件夹必须拿到不同 uid。
+    /// 之前 uid 用集合内相对路径做种子，「alpha/登录.yml」和「beta/登录.yml」撞成同一个
+    /// uid，前端 Tab 按 uid 去重，点第二个集合的请求只会跳到第一个集合的标签页。
+    #[test]
+    fn same_relative_path_in_two_collections_gets_distinct_uids() {
+        let base = std::env::temp_dir().join(format!("bruno-uid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for name in ["alpha", "beta"] {
+            let dir = base.join(name);
+            mk(&dir, true);
+            std::fs::write(dir.join("登录.yml"), MIN_REQUEST).unwrap();
+            let folder = dir.join("叙简");
+            mk(&folder, false);
+            std::fs::write(folder.join(FOLDER_FILE), "info:\n  name: 叙简\n").unwrap();
+            std::fs::write(folder.join("登录.yml"), MIN_REQUEST).unwrap();
+        }
+
+        let alpha = load_collection(&base.join("alpha")).unwrap();
+        let beta = load_collection(&base.join("beta")).unwrap();
+        let alpha_reloaded = load_collection(&base.join("alpha")).unwrap();
+
+        let find = |c: &Collection, pathname: &str| -> TreeNode {
+            fn walk(nodes: &[TreeNode], pathname: &str) -> Option<TreeNode> {
+                for n in nodes {
+                    if n.pathname == pathname {
+                        return Some(n.clone());
+                    }
+                    if let Some(hit) = walk(&n.items, pathname) {
+                        return Some(hit);
+                    }
+                }
+                None
+            }
+            walk(&c.tree, pathname).unwrap_or_else(|| panic!("找不到 {pathname}"))
+        };
+
+        for pathname in ["登录.yml", "叙简/登录.yml", "叙简"] {
+            let a = find(&alpha, pathname);
+            let b = find(&beta, pathname);
+            assert_ne!(a.uid, b.uid, "{pathname} 在两个集合里撞了 uid");
+            assert_eq!(a.uid, find(&alpha_reloaded, pathname).uid, "{pathname} 重载后 uid 变了");
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
