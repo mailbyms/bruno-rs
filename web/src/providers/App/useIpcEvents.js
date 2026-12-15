@@ -438,7 +438,7 @@ const useIpcEvents = () => {
     });
     dispatch(syncRunningMockServers());
 
-    const removeCollectionTreeLoadedListener = ipcRenderer.on('main:collection-tree-loaded', ({ collectionUid, tree }) => {
+    const removeCollectionTreeLoadedListener = ipcRenderer.on('main:collection-tree-loaded', ({ collectionUid, tree, autoExpand }) => {
       // 事件可能早于 openCollectionEvent 把集合写入 Redux，按 uid 轮询等到集合就位
       let attempts = 0;
       const apply = () => {
@@ -449,9 +449,12 @@ const useIpcEvents = () => {
           return;
         }
         dispatch(collectionLoadedFromTree({ collectionUid, tree }));
-        // bruno-rs：树加载即视为已挂载，并展开集合，避免用户还要多点一次箭头
+        // bruno-rs：树加载即视为已挂载；是否展开由事件携带的 autoExpand 决定：
+        // 启动/切换工作区时为 false（集合默认折叠），用户主动新建/导入/打开时为 true。
         dispatch(updateCollectionMountStatus({ collectionUid, mountStatus: 'mounted' }));
-        dispatch(expandCollection(collectionUid));
+        if (autoExpand) {
+          dispatch(expandCollection(collectionUid));
+        }
       };
       apply();
     });

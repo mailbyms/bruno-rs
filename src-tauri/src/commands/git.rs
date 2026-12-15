@@ -1,6 +1,6 @@
 //! Git 命令：克隆、列远端分支、读/连接/断开 remote。
 
-use crate::commands::{emit_tree, emit_workspace_config};
+use crate::commands::{emit_tree_with, emit_workspace_config};
 use crate::state::AppState;
 use bruno_core::{git, ops};
 use serde_json::{json, Value as J};
@@ -32,7 +32,7 @@ pub fn clone_git_repository(
                 "main:collection-opened",
                 (path.clone(), placeholder_uid, config),
             );
-            emit_tree(&app, &collection, &path);
+            emit_tree_with(&app, &collection, &path, true);
         }
         Err(e) => {
             // 克隆成功但不是 OpenCollection 集合：仍然告诉前端目录已就绪

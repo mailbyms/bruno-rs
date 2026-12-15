@@ -187,7 +187,7 @@ describe('collections that fail to open on workspace switch', () => {
 
     expect(openMultipleCollections).toHaveBeenCalledWith(
       [HEALTHY_COLL],
-      { workspacePath: WS_B_PATH, dontSendDisplayErrors: true }
+      { workspacePath: WS_B_PATH, dontSendDisplayErrors: true, expand: false }
     );
   });
 

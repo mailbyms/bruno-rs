@@ -9,7 +9,7 @@ import {
   setWorkspaceScratchCollection
 } from '../workspaces';
 import { createCollection, openMultipleCollections, openScratchCollectionEvent, mountCollection, hydrateCollectionWithUiStateSnapshot } from '../collections/actions';
-import { removeCollection, addTransientDirectory, updateCollectionMountStatus, expandCollection, sortCollections } from '../collections';
+import { removeCollection, addTransientDirectory, updateCollectionMountStatus, sortCollections } from '../collections';
 import { sanitizeName } from 'utils/common/regex';
 import { clearCollectionState } from '../openapi-sync';
 import { updateGlobalEnvironments } from '../global-environments';
@@ -364,7 +364,8 @@ export const removeCollectionFromWorkspaceAction = (workspaceUid, collectionPath
 
 const loadWorkspaceCollectionsForSwitch = async (dispatch, workspace) => {
   const openCollectionsFunction = (collectionPaths, workspacePath) => {
-    return dispatch(openMultipleCollections(collectionPaths, { workspacePath, dontSendDisplayErrors: true }));
+    // 启动/切换工作区时集合默认折叠，不随工作区加载自动展开
+    return dispatch(openMultipleCollections(collectionPaths, { workspacePath, dontSendDisplayErrors: true, expand: false }));
   };
 
   let updatedWorkspace = null;
@@ -529,8 +530,6 @@ export const hydrateSnapshotForOpenedCollection = (collectionPathname) => {
       snapshotHydration.activeCollectionPathname
       && normalizePath(snapshotHydration.activeCollectionPathname) === normalizedCollectionPath
     ) {
-      dispatch(expandCollection(collection.uid));
-
       const needsMount = collection.mountStatus !== 'mounted' && collection.mountStatus !== 'mounting';
       if (needsMount) {
         await dispatch(mountCollection({
@@ -751,8 +750,6 @@ export const switchWorkspace = (workspaceUid) => {
         : null;
 
       if (activeCollection) {
-        dispatch(expandCollection(activeCollection.uid));
-
         const needsMount = activeCollection.mountStatus !== 'mounted' && activeCollection.mountStatus !== 'mounting';
         if (needsMount) {
           await dispatch(mountCollection({
@@ -1071,7 +1068,7 @@ export const workspaceConfigUpdatedEvent = (workspacePath, workspaceUid, workspa
 
           if (uniqueNewCollectionPaths.length > 0) {
             try {
-              await dispatch(openMultipleCollections(uniqueNewCollectionPaths, { workspacePath: workspace.pathname }));
+              await dispatch(openMultipleCollections(uniqueNewCollectionPaths, { workspacePath: workspace.pathname, expand: false }));
             } catch (error) {
             }
           }

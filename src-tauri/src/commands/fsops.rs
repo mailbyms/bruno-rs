@@ -4,7 +4,7 @@
 //! 节点的 uid 是按相对路径稳定生成的，所以前端 `mergeTreeItems` 会按 uid 合并，
 //! 已打开的标签页与未保存草稿都保得住。
 
-use crate::commands::{emit_tree, emit_workspace_config, DEFAULT_WORKSPACE_UID};
+use crate::commands::{emit_tree, emit_tree_with, emit_workspace_config, DEFAULT_WORKSPACE_UID};
 use crate::state::AppState;
 use bruno_core::ops;
 use serde_json::{json, Value as J};
@@ -277,7 +277,8 @@ pub fn create_collection(
         "ignore": ["node_modules", ".git"],
     });
     let _ = app.emit("main:collection-opened", (dir.clone(), uid.clone(), config));
-    emit_tree(&app, &collection, &dir);
+    // 新建集合：前端收到树后展开，方便直接看到内容
+    emit_tree_with(&app, &collection, &dir, true);
     let _ = emit_workspace_config(&app, &state);
     Ok(json!({ "uid": uid, "pathname": dir, "name": collection.name }))
 }
@@ -300,7 +301,7 @@ pub fn clone_collection(
     let collection = state.mount(ops::to_path(&dir))?;
     let config = json!({ "name": collection.name, "type": "collection", "ignore": ["node_modules", ".git"] });
     let _ = app.emit("main:collection-opened", (dir.clone(), collection.uid.clone(), config));
-    emit_tree(&app, &collection, &dir);
+    emit_tree_with(&app, &collection, &dir, true);
     Ok(json!({ "pathname": dir, "name": collection.name }))
 }
 
@@ -571,7 +572,7 @@ pub fn import_collection_zip(
                 "main:collection-opened",
                 (pathname.clone(), collection.uid.clone(), config),
             );
-            emit_tree(&app, &collection, &pathname);
+            emit_tree_with(&app, &collection, &pathname, true);
         }
         Err(e) => {
             // 解压成功但不是 OpenCollection 集合：前端仍拿到路径，可自行决定是否打开

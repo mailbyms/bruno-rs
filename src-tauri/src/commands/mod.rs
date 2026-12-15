@@ -22,11 +22,22 @@ use tauri::{Emitter, State};
 /// 默认工作区 uid（前端 uidSchema 要求字母数字）
 pub use crate::state::DEFAULT_WORKSPACE_UID;
 
-/// 集合树推送：所有写操作完成后统一走这里
+/// 集合树推送：所有写操作完成后统一走这里。
+/// 写入/文件监听触发的刷新不改变侧栏展开状态（不再强制展开已折叠的集合）。
 pub(crate) fn emit_tree(app: &tauri::AppHandle, collection: &Collection, pathname: &str) {
+    emit_tree_with(app, collection, pathname, false);
+}
+
+/// `auto_expand` 为 true 时前端在收到树后会展开该集合（新建/导入/用户主动打开）。
+pub(crate) fn emit_tree_with(
+    app: &tauri::AppHandle,
+    collection: &Collection,
+    pathname: &str,
+    auto_expand: bool,
+) {
     let _ = app.emit(
         "main:collection-tree-loaded",
-        collection_tree_payload(collection, pathname),
+        collection_tree_payload(collection, pathname, auto_expand),
     );
 }
 
@@ -161,9 +172,15 @@ pub async fn browse_directory(app: tauri::AppHandle) -> Result<Option<String>, S
 
 /// 集合 → 前端 main:collection-tree-loaded 的 payload（open_collection 与
 /// open_multiple_collections 共用，避免两处形状不一致）
-fn collection_tree_payload(collection: &Collection, pathname: &str) -> serde_json::Value {
+fn collection_tree_payload(
+    collection: &Collection,
+    pathname: &str,
+    auto_expand: bool,
+) -> serde_json::Value {
     json!({
         "collectionUid": collection.uid,
+        // 前端据此决定收到树后是否展开集合；启动时工作区集合为 false（默认折叠）
+        "autoExpand": auto_expand,
         "tree": {
             "pathname": pathname,
             // 前端 collectionLoadedFromTree 会用它覆盖 collection.brunoConfig
@@ -219,8 +236,11 @@ pub async fn open_collection(
 
     // 集合由前端 openCollectionEvent 异步写入 Redux；树事件先发，
     // 前端按 collectionUid 轮询重试，因此这里不需要固定 sleep。
-    app.emit("main:collection-tree-loaded", collection_tree_payload(&collection, &pathname))
-        .map_err(|e| e.to_string())?;
+    app.emit(
+        "main:collection-tree-loaded",
+        collection_tree_payload(&collection, &pathname, true),
+    )
+    .map_err(|e| e.to_string())?;
     app.emit(
         "main:hydrate-app-with-ui-state-snapshot",
         json!({ "pathname": pathname, "hasSnapshotEntry": false }),
@@ -465,8 +485,14 @@ pub async fn open_multiple_collections(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     collection_paths: Vec<String>,
-    _options: Option<serde_json::Value>,
+    options: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
+    // 工作区启动/切换时前端传 expand=false，集合默认折叠；用户主动打开时默认展开
+    let auto_expand = options
+        .as_ref()
+        .and_then(|o| o.get("expand"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
     let mut opened = Vec::new();
     let mut failed = Vec::new();
     for path in &collection_paths {
@@ -481,7 +507,7 @@ pub async fn open_multiple_collections(
                 // 迟到的树由前端按 collectionUid 轮询重试，这里无需固定等待。
                 let _ = app.emit(
                     "main:collection-tree-loaded",
-                    collection_tree_payload(&collection, path),
+                    collection_tree_payload(&collection, path, auto_expand),
                 );
                 crate::watcher::start(
                     app.clone(),
@@ -591,7 +617,7 @@ pub fn import_collection(
                 // 树事件早于前端 Redux 里的集合条目也没关系：前端按 uid 轮询重试
                 let _ = app.emit(
                     "main:collection-tree-loaded",
-                    collection_tree_payload(&collection, &path),
+                    collection_tree_payload(&collection, &path, true),
                 );
                 mounted.push(json!({ "name": collection.name, "path": path }));
             }
