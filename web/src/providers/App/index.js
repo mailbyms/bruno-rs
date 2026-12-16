@@ -9,7 +9,6 @@ import useIpcEvents from './useIpcEvents';
 import useTelemetry from './useTelemetry';
 import StyledWrapper from './StyledWrapper';
 import useOpenAPISyncPolling from './useOpenAPISyncPolling';
-import useChangelogOnUpdate from './useChangelogOnUpdate';
 import { version } from '../../../package.json';
 import { checkpoint, startBenchmarkFlush, stopBenchmarkFlush, flushEvents } from 'utils/benchmark';
 
@@ -19,7 +18,6 @@ export const AppProvider = (props) => {
   useTelemetry({ version });
   useIpcEvents();
   useOpenAPISyncPolling();
-  useChangelogOnUpdate();
   const dispatch = useDispatch();
   // 缩放的唯一应用点：启动恢复、设置页修改、菜单放大/缩小都只改偏好，
   // 由这个 effect 统一落到 webview，避免三处各调一次。

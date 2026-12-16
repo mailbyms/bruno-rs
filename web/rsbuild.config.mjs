@@ -6,16 +6,10 @@ import { pluginBabel } from '@rsbuild/plugin-babel';
 import { pluginStyledComponents } from '@rsbuild/plugin-styled-components';
 import { pluginSass } from '@rsbuild/plugin-sass';
 import { pluginNodePolyfill } from '@rsbuild/plugin-node-polyfill';
-import { pluginRemoteImages } from './plugins/remote-images/index.mjs';
 
 const require = createRequire(import.meta.url);
 const swaggerUiDir = path.dirname(require.resolve('swagger-ui-react'));
 const swaggerImmutable = require.resolve('immutable', { paths: [swaggerUiDir] });
-
-const remoteImageDomains = (process.env.BRUNO_REMOTE_IMAGE_DOMAINS || 'd3icksk7srk4uh.cloudfront.net')
-  .split(',')
-  .map((d) => d.trim())
-  .filter(Boolean);
 
 export default defineConfig({
   plugins: [
@@ -28,10 +22,6 @@ export default defineConfig({
       babelLoaderOptions(opts) {
         opts.plugins?.unshift('babel-plugin-react-compiler');
       }
-    }),
-    pluginRemoteImages({
-      domains: remoteImageDomains,
-      include: [/\.md$/]
     })
   ],
   source: {
