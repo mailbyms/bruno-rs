@@ -150,6 +150,11 @@ const cases = [
   ['...3 additional requests not shown', '……另有 3 个请求未显示'],
   ['2 folders', '2 个文件夹'],
   ['items.', '项。'],
+  // 退出前未保存确认弹窗（整句被数量 span 拆成前缀 / 数字 / 后缀）
+  ['Do you want to save the changes you made to the following', '是否要保存对以下'],
+  ['item?', '项所做的更改？'],
+  ['items?', '项所做的更改？'],
+  ['Inspect tab', '定位到标签页'],
   // 概览页 / 工作区集合操作 toast
   ['Collection "demo" could not be opened', '集合“demo”无法打开'],
   ['Collection "demo" does not exist on disk', '磁盘上不存在集合“demo”'],

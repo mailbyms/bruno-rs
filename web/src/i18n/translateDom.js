@@ -28,6 +28,12 @@ const PHRASES = {
   'Close without saving': '不保存并关闭',
   "Don't Save": '不保存',
   'Unsaved changes': '未保存的更改',
+  // 退出前未保存确认弹窗：整句被 <span>{count}</span> 拆成多个文本节点，
+  // 前缀与量词后缀需分别命中短语，否则前缀保留英文、后缀只剩半句中文。
+  'Do you want to save the changes you made to the following': '是否要保存对以下',
+  'item?': '项所做的更改？',
+  'items?': '项所做的更改？',
+  'Inspect tab': '定位到标签页',
   'You have unsaved changes in': '以下项目有未保存的更改：',
   'Are you sure you want to delete': '确定要删除',
   'This permanently deletes': '此操作会永久删除',

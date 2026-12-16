@@ -349,7 +349,7 @@ const SaveRequestsModal = ({ onClose, forceCloseTabs = false, tabUidsToClose = [
         </div>
         <p className="mt-4">
           Do you want to save the changes you made to the following{' '}
-          <span className="font-medium">{totalDraftsCount}</span> {pluralizeWord('item', totalDraftsCount)}?
+          <span className="font-medium">{totalDraftsCount}</span> {`${pluralizeWord('item', totalDraftsCount)}?`}
         </p>
 
         <ul className="unsaved-items-list mt-4" data-testid="unsaved-items-list">
