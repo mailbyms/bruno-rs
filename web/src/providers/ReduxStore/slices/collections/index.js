@@ -22,7 +22,7 @@ import { applyScriptEnvVars, getScriptModifiedKeys, preserveVariableUids } from 
 import { getSubdirectoriesFromRoot } from 'utils/common/platform';
 import toast from 'react-hot-toast';
 import mime from 'mime-types';
-import path from 'utils/common/path';
+import path, { normalizePath } from 'utils/common/path';
 import { getUniqueTagsFromItems } from 'utils/collections/index';
 import { isWsScriptHook } from 'utils/wsScripts';
 import { DEFAULT_HTTP_ITEM_SETTINGS, GRPC_SCRIPT_KEYS, SCRIPT_TYPES } from '@usebruno/common';
@@ -3903,11 +3903,21 @@ export const collectionsSlice = createSlice({
         collection.brunoConfig = tree.brunoConfig;
         collection.format = deriveCollectionFormat(tree.brunoConfig);
       }
+      // 后端在树事件里下发该集合的瞬时请求目录，前端据此识别哪些条目是未保存的临时请求
+      if (tree?.transientDirectory) {
+        state.tempDirectories[collectionUid] = tree.transientDirectory;
+      }
       const tempDirectory = state.tempDirectories?.[collectionUid];
       if (tempDirectory) {
+        const normalizedTempDirectory = normalizePath(tempDirectory);
+        const isTransientPathname = (pathname) => {
+          if (!pathname) return false;
+          const normalized = normalizePath(pathname);
+          return normalized === normalizedTempDirectory || normalized.startsWith(`${normalizedTempDirectory}/`);
+        };
         const annotateTransient = (items) => {
           for (const item of items) {
-            if (item.pathname && item.pathname.startsWith(tempDirectory)) {
+            if (isTransientPathname(item.pathname)) {
               item.isTransient = true;
             }
             if (item.type === 'folder' && Array.isArray(item.items)) {

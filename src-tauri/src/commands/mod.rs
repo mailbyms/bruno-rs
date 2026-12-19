@@ -17,7 +17,7 @@ use crate::state::AppState;
 use bruno_core::{Collection, SendRequestInput, execute_request};
 use serde_json::json;
 use std::path::PathBuf;
-use tauri::{Emitter, State};
+use tauri::{Emitter, Manager, State};
 
 /// 默认工作区 uid（前端 uidSchema 要求字母数字）
 pub use crate::state::DEFAULT_WORKSPACE_UID;
@@ -35,9 +35,12 @@ pub(crate) fn emit_tree_with(
     pathname: &str,
     auto_expand: bool,
 ) {
+    let transient_dir = app
+        .try_state::<AppState>()
+        .map(|state| state.transient_dir_for(&collection.uid));
     let _ = app.emit(
         "main:collection-tree-loaded",
-        collection_tree_payload(collection, pathname, auto_expand),
+        collection_tree_payload(collection, pathname, auto_expand, transient_dir.as_deref()),
     );
 }
 
@@ -176,13 +179,22 @@ fn collection_tree_payload(
     collection: &Collection,
     pathname: &str,
     auto_expand: bool,
+    transient_dir: Option<&std::path::Path>,
 ) -> serde_json::Value {
+    // 瞬时请求不在集合目录里，由临时目录叠加进树；前端按 pathname 前缀认出并标 isTransient
+    let mut items = collection.tree.clone();
+    if let Some(dir) = transient_dir {
+        items.extend(bruno_core::collection::scan_transient_items(dir));
+    }
+    let transient_directory = transient_dir.map(bruno_core::ops::to_slash);
     json!({
         "collectionUid": collection.uid,
         // 前端据此决定收到树后是否展开集合；启动时工作区集合为 false（默认折叠）
         "autoExpand": auto_expand,
         "tree": {
             "pathname": pathname,
+            // 前端据此判断哪些 pathname 属于瞬时请求（item.pathname 以它开头）
+            "transientDirectory": transient_directory,
             // 前端 collectionLoadedFromTree 会用它覆盖 collection.brunoConfig
             "brunoConfig": collection_config(collection),
             "root": {
@@ -190,7 +202,7 @@ fn collection_tree_payload(
                 "docs": collection.root.docs.clone().unwrap_or(json!(null)),
                 "meta": { "name": collection.name }
             },
-            "items": collection.tree.clone(),
+            "items": items,
             // 环境必须带 uid/pathname：前端按 uid 定位环境，缺了会变成只读
             "environments": bruno_core::envs::list(pathname),
             // `.env*` 随树一起下发，避免 dotenv-file-update 事件早于集合创建被丢掉
@@ -229,6 +241,7 @@ pub async fn open_collection(
     let uid = collection.uid.clone();
     let name = collection.name.clone();
     let config = collection_config(&collection);
+    let transient_dir = state.transient_dir_for(&uid);
 
     // main:collection-opened 必须在前端收到 preferences 之后发
     app.emit("main:collection-opened", (pathname.clone(), &uid, config))
@@ -238,7 +251,7 @@ pub async fn open_collection(
     // 前端按 collectionUid 轮询重试，因此这里不需要固定 sleep。
     app.emit(
         "main:collection-tree-loaded",
-        collection_tree_payload(&collection, &pathname, true),
+        collection_tree_payload(&collection, &pathname, true, Some(&transient_dir)),
     )
     .map_err(|e| e.to_string())?;
     app.emit(
@@ -289,7 +302,8 @@ pub fn start_workspace_watcher(_workspace_path: Option<String>) -> Result<bool, 
     Ok(true)
 }
 
-/// 挂载集合（原版 renderer:mount-collection），返回临时目录字符串占位
+/// 挂载集合（原版 renderer:mount-collection）：返回该集合专属的瞬时请求临时目录。
+/// 瞬时请求写在这里而不是集合目录，既不会污染仓库，也能在关闭标签时整批清理。
 #[tauri::command]
 pub fn mount_collection(
     app: tauri::AppHandle,
@@ -312,7 +326,74 @@ pub fn mount_collection(
         .to_string_lossy()
         .replace('\\', "/");
     crate::watcher::start(app, &resolved);
-    Ok(resolved)
+    let transient_dir = state.transient_dir_for(&collection.uid);
+    std::fs::create_dir_all(&transient_dir).map_err(|e| format!("创建瞬时请求目录失败：{e}"))?;
+    Ok(bruno_core::ops::to_slash(&transient_dir))
+}
+
+/// 取（必要时创建）集合的瞬时请求目录。
+/// 树事件里也带了 transientDirectory，这里是兜底通道（树还没到或旧缓存时）。
+#[tauri::command]
+pub fn get_transient_directory(
+    state: State<'_, AppState>,
+    collection_uid: String,
+) -> Result<String, String> {
+    let dir = state.transient_dir_for(&collection_uid);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建瞬时请求目录失败：{e}"))?;
+    Ok(bruno_core::ops::to_slash(&dir))
+}
+
+/// 关闭瞬时请求标签后删除临时文件，并刷新所属集合的树（让隐藏的瞬时项从 Redux 消失）。
+#[tauri::command]
+pub fn delete_transient_requests(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    file_paths: Vec<String>,
+    temp_dir: String,
+) -> Result<serde_json::Value, String> {
+    let base = bruno_core::ops::to_slash(&bruno_core::ops::to_path(&temp_dir));
+    let base_trim = base.trim_end_matches('/').to_string();
+    let scratch = bruno_core::ops::to_slash(&state.layout.root.join("scratch"));
+    let is_scratch = base_trim.eq_ignore_ascii_case(&scratch);
+    let prefix = format!("{base_trim}/");
+    let mut errors: Vec<String> = Vec::new();
+
+    for path in &file_paths {
+        let normalized = bruno_core::ops::to_slash(&bruno_core::ops::to_path(path));
+        // 只允许删临时目录里的文件：前端传错路径绝不能误删集合内容
+        if !is_scratch
+            && !(normalized.len() > prefix.len() && normalized[..prefix.len()].eq_ignore_ascii_case(&prefix))
+        {
+            errors.push(format!("拒绝删除临时目录之外的路径：{path}"));
+            continue;
+        }
+        let p = bruno_core::ops::to_path(path);
+        if p.exists() {
+            if let Err(e) = std::fs::remove_file(&p) {
+                errors.push(format!("{path}: {e}"));
+            }
+        }
+    }
+
+    // 刷新对应集合：临时目录按 collection.uid 命名（scratch 则是集合自身路径）
+    let targets: Vec<String> = state
+        .collections
+        .lock()
+        .unwrap()
+        .values()
+        .filter(|c| {
+            let tdir = bruno_core::ops::to_slash(&state.transient_dir_for(&c.uid));
+            tdir.eq_ignore_ascii_case(&base_trim)
+                || bruno_core::ops::to_slash(&c.pathname).eq_ignore_ascii_case(&base_trim)
+        })
+        .map(|c| bruno_core::ops::to_slash(&c.pathname))
+        .collect();
+    for collection_path in targets {
+        if let Ok(fresh) = state.reload_collection(&collection_path) {
+            emit_tree(&app, &fresh, &collection_path);
+        }
+    }
+    Ok(json!({ "errors": errors }))
 }
 
 #[tauri::command]
@@ -499,6 +580,7 @@ pub async fn open_multiple_collections(
         match state.mount(std::path::PathBuf::from(path)) {
             Ok(collection) => {
                 let config = collection_config(&collection);
+                let transient_dir = state.transient_dir_for(&collection.uid);
                 let _ = app.emit(
                     "main:collection-opened",
                     (path.clone(), collection.uid.clone(), config),
@@ -507,7 +589,7 @@ pub async fn open_multiple_collections(
                 // 迟到的树由前端按 collectionUid 轮询重试，这里无需固定等待。
                 let _ = app.emit(
                     "main:collection-tree-loaded",
-                    collection_tree_payload(&collection, path, auto_expand),
+                    collection_tree_payload(&collection, path, auto_expand, Some(&transient_dir)),
                 );
                 crate::watcher::start(
                     app.clone(),
@@ -615,9 +697,10 @@ pub fn import_collection(
         match state.mount(PathBuf::from(&path)) {
             Ok(collection) => {
                 // 树事件早于前端 Redux 里的集合条目也没关系：前端按 uid 轮询重试
+                let transient_dir = state.transient_dir_for(&collection.uid);
                 let _ = app.emit(
                     "main:collection-tree-loaded",
-                    collection_tree_payload(&collection, &path, true),
+                    collection_tree_payload(&collection, &path, true, Some(&transient_dir)),
                 );
                 mounted.push(json!({ "name": collection.name, "path": path }));
             }

@@ -65,6 +65,14 @@ const COMMAND_MAP = {
     })
   },
   'renderer:load-request': { cmd: 'load_request', args: (a) => ({ pathname: a[0] }) },
+  'renderer:get-transient-directory': {
+    cmd: 'get_transient_directory',
+    args: (a) => ({ collectionUid: a[0] || '' })
+  },
+  'renderer:delete-transient-requests': {
+    cmd: 'delete_transient_requests',
+    args: (a) => ({ filePaths: Array.isArray(a[0]) ? a[0] : [], tempDir: a[1] || '' })
+  },
   'renderer:add-collection-watcher': {
     cmd: 'add_collection_watcher',
     args: (a) => ({ payload: a[0] || {} })

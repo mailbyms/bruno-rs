@@ -2,7 +2,7 @@ import get from 'lodash/get';
 import each from 'lodash/each';
 import filter from 'lodash/filter';
 import { createListenerMiddleware } from '@reduxjs/toolkit';
-import { removeTaskFromQueue } from 'providers/ReduxStore/slices/app';
+import { removeTaskFromQueue, insertTaskIntoQueue } from 'providers/ReduxStore/slices/app';
 import { addTab } from 'providers/ReduxStore/slices/tabs';
 import { sendRequest } from 'providers/ReduxStore/slices/collections/actions';
 import { collectionAddFileEvent, collectionChangeFileEvent, collectionLoadedFromTree } from 'providers/ReduxStore/slices/collections';
@@ -11,42 +11,45 @@ import { taskTypes } from './utils';
 
 const taskMiddleware = createListenerMiddleware();
 
-/*
- * When a new request is created in the app, a task to open the request is added to the queue.
- * We wait for the File IO to complete, after which the "collectionAddFileEvent" gets dispatched.
- * This middleware listens for the event and checks if there is a task in the queue that matches
- * the collectionUid and itemPathname. If there is a match, we open the request and remove the task
- * from the queue.
+/**
+ * Open queued OPEN_REQUEST tasks whose item is already present in the collection tree.
+ * Called on tree updates, file events, and task insertion. The last one matters: the
+ * backend emits the tree update BEFORE the `renderer:new-request` IPC promise resolves,
+ * so a task queued afterwards would otherwise never be picked up unless another tree
+ * event happens to arrive later.
  */
+const processQueuedRequestTasks = (listenerApi, collectionUid) => {
+  const state = listenerApi.getState();
+  const collection = findCollectionByUid(state.collections.collections, collectionUid);
+  if (!collection || collection.mountStatus !== 'mounted' || collection.isLoading) return;
+
+  const openRequestTasks = filter(state.app.taskQueue, { type: taskTypes.OPEN_REQUEST });
+  each(openRequestTasks, (task) => {
+    if (collectionUid !== task.collectionUid) return;
+    const item = findItemInCollectionByPathname(collection, task.itemPathname);
+    if (!item) return;
+    listenerApi.dispatch(
+      addTab({
+        uid: item.uid,
+        collectionUid: collection.uid,
+        type: item.type,
+        pathname: item.pathname,
+        requestPaneTab: task?.requestPaneTab || getDefaultRequestPaneTab(item),
+        preview: task?.preview ?? true,
+        ...(item.isTransient ? { isTransient: true } : {})
+      })
+    );
+    if (task.autoSend) {
+      listenerApi.dispatch(sendRequest(item, collection.uid)).catch(() => {});
+    }
+    listenerApi.dispatch(removeTaskFromQueue({ taskUid: task.uid }));
+  });
+};
+
 taskMiddleware.startListening({
   actionCreator: collectionAddFileEvent,
   effect: (action, listenerApi) => {
-    const state = listenerApi.getState();
-    const collectionUid = get(action, 'payload.file.meta.collectionUid');
-
-    const openRequestTasks = filter(state.app.taskQueue, { type: taskTypes.OPEN_REQUEST });
-    each(openRequestTasks, (task) => {
-      if (collectionUid !== task.collectionUid) return;
-      const collection = findCollectionByUid(state.collections.collections, collectionUid);
-      if (!collection || collection.mountStatus !== 'mounted' || collection.isLoading) return;
-      const item = findItemInCollectionByPathname(collection, task.itemPathname);
-      if (!item) return;
-      listenerApi.dispatch(
-        addTab({
-          uid: item.uid,
-          collectionUid: collection.uid,
-          type: item.type,
-          pathname: item.pathname,
-          requestPaneTab: task?.requestPaneTab || getDefaultRequestPaneTab(item),
-          preview: task?.preview ?? true,
-          ...(item.isTransient ? { isTransient: true } : {})
-        })
-      );
-      if (task.autoSend) {
-        listenerApi.dispatch(sendRequest(item, collection.uid)).catch(() => {});
-      }
-      listenerApi.dispatch(removeTaskFromQueue({ taskUid: task.uid }));
-    });
+    processQueuedRequestTasks(listenerApi, get(action, 'payload.file.meta.collectionUid'));
   }
 });
 
@@ -54,32 +57,17 @@ taskMiddleware.startListening({
 taskMiddleware.startListening({
   actionCreator: collectionLoadedFromTree,
   effect: (action, listenerApi) => {
-    const state = listenerApi.getState();
-    const collectionUid = get(action, 'payload.collectionUid');
+    processQueuedRequestTasks(listenerApi, get(action, 'payload.collectionUid'));
+  }
+});
 
-    const openRequestTasks = filter(state.app.taskQueue, { type: taskTypes.OPEN_REQUEST });
-    each(openRequestTasks, (task) => {
-      if (collectionUid !== task.collectionUid) return;
-      const collection = findCollectionByUid(state.collections.collections, collectionUid);
-      if (!collection || collection.mountStatus !== 'mounted' || collection.isLoading) return;
-      const item = findItemInCollectionByPathname(collection, task.itemPathname);
-      if (!item) return;
-      listenerApi.dispatch(
-        addTab({
-          uid: item.uid,
-          collectionUid: collection.uid,
-          type: item.type,
-          pathname: item.pathname,
-          requestPaneTab: task?.requestPaneTab || getDefaultRequestPaneTab(item),
-          preview: task?.preview ?? true,
-          ...(item.isTransient ? { isTransient: true } : {})
-        })
-      );
-      if (task.autoSend) {
-        listenerApi.dispatch(sendRequest(item, collection.uid)).catch(() => {});
-      }
-      listenerApi.dispatch(removeTaskFromQueue({ taskUid: task.uid }));
-    });
+// A task can also be queued after the tree already contains its item (IPC ordering race).
+taskMiddleware.startListening({
+  actionCreator: insertTaskIntoQueue,
+  effect: (action, listenerApi) => {
+    const task = action.payload;
+    if (!task || task.type !== taskTypes.OPEN_REQUEST) return;
+    processQueuedRequestTasks(listenerApi, task.collectionUid);
   }
 });
 

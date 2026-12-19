@@ -97,6 +97,8 @@ pub fn run() {
             commands::browse_directory,
             commands::open_collection,
             commands::mount_collection,
+            commands::get_transient_directory,
+            commands::delete_transient_requests,
             commands::add_collection_watcher,
             commands::start_workspace_watcher,
             commands::get_recent_collections,

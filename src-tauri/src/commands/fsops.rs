@@ -26,6 +26,21 @@ fn collection_root_for(state: &AppState, path: &str) -> Result<PathBuf, String> 
     best.ok_or_else(|| format!("路径不属于任何已打开集合：{path}"))
 }
 
+/// 若路径位于某个集合的瞬时请求临时目录内，返回 (集合根路径, 临时目录)。
+/// 瞬时请求不在集合目录下，`collection_root_for` 认不出，单独走这条判断。
+fn transient_owner(state: &AppState, path: &Path) -> Option<(String, PathBuf)> {
+    let slash = ops::to_slash(path);
+    let collections = state.collections.lock().unwrap();
+    for collection in collections.values() {
+        let tdir = ops::to_slash(&state.transient_dir_for(&collection.uid));
+        let prefix = format!("{}/", tdir.trim_end_matches('/'));
+        if slash.len() > prefix.len() && slash[..prefix.len()].eq_ignore_ascii_case(&prefix) {
+            return Some((ops::to_slash(&collection.pathname), PathBuf::from(&tdir)));
+        }
+    }
+    None
+}
+
 fn abs_for(state: &AppState, pathname: &str, collection_pathname: Option<&str>) -> Result<PathBuf, String> {
     let candidate = ops::to_path(pathname);
     if candidate.is_absolute() {
@@ -97,6 +112,32 @@ pub fn new_request(
     pathname: String,
     item: J,
 ) -> Result<J, String> {
+    let target = ops::to_path(&pathname);
+
+    // 瞬时请求：写在集合专属临时目录里；节点 pathname 用绝对路径，前端据此识别并隐藏于侧栏
+    if let Some((collection_path, _)) = transient_owner(&state, &target) {
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("创建瞬时请求失败：{e}"))?;
+        }
+        let mut node = ops::new_request(&pathname, &item)?;
+        let filename = node
+            .get("filename")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        // 同名避让（-2）后的真实落盘路径
+        let actual = target
+            .parent()
+            .map(|dir| dir.join(&filename))
+            .filter(|p| p.exists())
+            .unwrap_or_else(|| target.clone());
+        let abs = ops::to_slash(&actual);
+        node["pathname"] = json!(abs);
+        node["uid"] = json!(ops::stable_uid(&abs));
+        reload_and_emit(&app, &state, &collection_path);
+        return Ok(node);
+    }
+
     let root = collection_root_for(&state, &pathname)?;
     let node = ops::new_request(&pathname, &item)?;
     // 返回相对 pathname（前端 OPEN_REQUEST 任务按它查树）

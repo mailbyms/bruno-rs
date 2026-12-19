@@ -102,6 +102,8 @@ impl AppState {
         let root = paths::data_dir();
         let layout = paths::layout(&root);
         std::fs::create_dir_all(&layout.root)?;
+        // 瞬时请求只在运行期存在：上次异常退出残留的临时文件启动时清掉
+        let _ = std::fs::remove_dir_all(layout.root.join("transient"));
 
         let settings = if layout.settings.is_file() {
             let raw = std::fs::read_to_string(&layout.settings)?;
@@ -208,6 +210,22 @@ impl AppState {
             &self.layout.settings,
             serde_json::to_string_pretty(&*settings).unwrap_or_default(),
         );
+    }
+
+    /// 每个集合专属的瞬时请求目录：`<data>/transient/<collection_uid>`。
+    /// 放在数据目录里（不是集合目录），避免未保存的请求污染用户仓库。
+    pub fn transient_dir_for(&self, collection_uid: &str) -> PathBuf {
+        let safe: String = collection_uid
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        self.layout.root.join("transient").join(safe)
     }
 
     pub fn mount(&self, path: PathBuf) -> Result<Collection, String> {

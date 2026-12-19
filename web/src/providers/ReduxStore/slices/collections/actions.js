@@ -148,6 +148,27 @@ const resolveAbsolutePathname = (collectionPathname, pathname) => {
   return path.join(collectionPathname, pathname);
 };
 
+// 瞬时请求的 pathname 是临时目录里的绝对路径；统一正斜杠、去掉尾斜杠后按目录前缀比较
+const isPathInsideDirectory = (pathname, directory) => {
+  const normalizedPath = normalizePath(pathname);
+  const normalizedDirectory = normalizePath(directory);
+  if (!normalizedPath || !normalizedDirectory) return false;
+  return normalizedPath === normalizedDirectory || normalizedPath.startsWith(`${normalizedDirectory}/`);
+};
+
+// 集合的瞬时请求目录：正常由树事件写入 tempDirectories；缺失时向后端兜底要一次
+const ensureTransientDirectory = async (dispatch, getState, collectionUid) => {
+  const existing = getState().collections.tempDirectories?.[collectionUid];
+  if (existing) return existing;
+  const { ipcRenderer } = window;
+  const directory = await ipcRenderer.invoke('renderer:get-transient-directory', collectionUid);
+  if (!directory || typeof directory !== 'string') {
+    throw new Error('Transient request directory unavailable');
+  }
+  dispatch(addTransientDirectory({ collectionUid, pathname: directory }));
+  return directory;
+};
+
 export const renameCollection = (newName, collectionUid) => (dispatch, getState) => {
   const state = getState();
   const collection = findCollectionByUid(state.collections.collections, collectionUid);
@@ -176,7 +197,7 @@ export const saveRequest = (itemUid, collectionUid, silent = false) => (dispatch
       return reject(new Error('Not able to locate item'));
     }
 
-    const isTransient = tempDirectory && item.pathname.startsWith(tempDirectory);
+    const isTransient = tempDirectory && isPathInsideDirectory(item.pathname, tempDirectory);
     if (isTransient) {
       dispatch(addSaveTransientRequestModal({ item, collection }));
       return reject();
@@ -225,7 +246,7 @@ export const saveFile = (content, itemUid, collectionUid, silent = false) => asy
     throw new Error('Not able to locate item');
   }
 
-  const isTransient = tempDirectory && item.pathname.startsWith(tempDirectory);
+  const isTransient = tempDirectory && isPathInsideDirectory(item.pathname, tempDirectory);
   if (isTransient) {
     if (!silent) {
       dispatch(addSaveTransientRequestModal({ item, collection }));
@@ -1532,15 +1553,22 @@ export const newHttpRequest = (options) => (dispatch, getState) => {
     autoSend = false
   } = options;
 
-  return new Promise((resolve, reject) => {
+  return new Promise(async (resolve, reject) => {
     const state = getState();
     const collection = findCollectionByUid(state.collections.collections, collectionUid);
     if (!collection) {
       return reject(new Error('Collection not found'));
     }
 
-    // Get temp directory if isTransient is true
-    const tempDirectory = isTransient ? state.collections.tempDirectories?.[collectionUid] : null;
+    // Get temp directory if isTransient is true (树事件通常已带下来；缺失时兜底向后端要)
+    let tempDirectory = null;
+    if (isTransient) {
+      try {
+        tempDirectory = await ensureTransientDirectory(dispatch, getState, collectionUid);
+      } catch (err) {
+        return reject(err);
+      }
+    }
 
     // callers that already hold a full params list (e.g. "try" on a response example)
     // pass it explicitly so path param values are not lost to url parsing
@@ -1665,15 +1693,22 @@ export const newHttpRequest = (options) => (dispatch, getState) => {
 export const newGrpcRequest = (params) => (dispatch, getState) => {
   const { requestName, filename, requestUrl, collectionUid, body, auth, headers, itemUid, isTransient = false } = params;
 
-  return new Promise((resolve, reject) => {
+  return new Promise(async (resolve, reject) => {
     const state = getState();
     const collection = findCollectionByUid(state.collections.collections, collectionUid);
     if (!collection) {
       return reject(new Error('Collection not found'));
     }
 
-    // Get temp directory if isTransient is true
-    const tempDirectory = isTransient ? state.collections.tempDirectories?.[collectionUid] : null;
+    // Get temp directory if isTransient is true (树事件通常已带下来；缺失时兜底向后端要)
+    let tempDirectory = null;
+    if (isTransient) {
+      try {
+        tempDirectory = await ensureTransientDirectory(dispatch, getState, collectionUid);
+      } catch (err) {
+        return reject(err);
+      }
+    }
 
     // do we need to handle query, path params for grpc requests?
     // skipping for now
@@ -1774,15 +1809,22 @@ export const newGrpcRequest = (params) => (dispatch, getState) => {
 export const newWsRequest = (params) => (dispatch, getState) => {
   const { requestName, requestMethod, filename, requestUrl, collectionUid, body, auth, headers, itemUid, isTransient = false } = params;
 
-  return new Promise((resolve, reject) => {
+  return new Promise(async (resolve, reject) => {
     const state = getState();
     const collection = findCollectionByUid(state.collections.collections, collectionUid);
     if (!collection) {
       return reject(new Error('Collection not found'));
     }
 
-    // Get temp directory if isTransient is true
-    const tempDirectory = isTransient ? state.collections.tempDirectories?.[collectionUid] : null;
+    // Get temp directory if isTransient is true (树事件通常已带下来；缺失时兜底向后端要)
+    let tempDirectory = null;
+    if (isTransient) {
+      try {
+        tempDirectory = await ensureTransientDirectory(dispatch, getState, collectionUid);
+      } catch (err) {
+        return reject(err);
+      }
+    }
 
     const item = {
       uid: uuid(),

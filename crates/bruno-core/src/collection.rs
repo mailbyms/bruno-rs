@@ -132,6 +132,34 @@ pub fn load_collection(path: &Path) -> Result<Collection, String> {
     })
 }
 
+/// 扫描瞬时请求临时目录：节点结构与集合树一致，但 `pathname` 是绝对路径。
+/// 前端靠 `item.pathname.startsWith(tempDirectory)` 判定瞬时请求，并把它从
+/// 侧栏过滤掉；uid 也按绝对路径生成，重载后标签页和草稿才认得出是同一个。
+pub fn scan_transient_items(dir: &Path) -> Vec<TreeNode> {
+    if !dir.is_dir() {
+        return Vec::new();
+    }
+    let mut requests = HashMap::new();
+    let mut nodes = match scan_dir(dir, dir, &mut requests) {
+        Ok(nodes) => nodes,
+        Err(_) => return Vec::new(),
+    };
+    fn absolutize(root: &Path, nodes: &mut [TreeNode]) {
+        for node in nodes.iter_mut() {
+            if !node.pathname.is_empty() {
+                let abs = crate::ops::to_slash(&root.join(&node.pathname));
+                node.pathname = abs.clone();
+                node.uid = crate::ops::stable_uid(&abs);
+            }
+            if !node.items.is_empty() {
+                absolutize(root, &mut node.items);
+            }
+        }
+    }
+    absolutize(dir, &mut nodes);
+    nodes
+}
+
 /// 递归扫描目录；folder.yml 表达文件夹自身，其它 *.yml 是请求
 fn scan_dir(
     root: &Path,
