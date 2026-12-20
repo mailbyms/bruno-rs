@@ -268,6 +268,7 @@ pub fn run() {
             // - macOS：保留窗口装饰（系统圆角/阴影/红绿灯），但隐藏系统标题栏：
             //   Overlay + hiddenTitle 让 webview 内容铺到窗口顶部，红绿灯叠在 AppTitleBar 最左侧；
             //   标题栏底色由前端跟随应用主题，不再受系统外观影响。
+            #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
             let mut window_config = app
                 .config()
                 .app
