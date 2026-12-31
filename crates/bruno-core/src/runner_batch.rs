@@ -3,7 +3,7 @@
 //!
 //! 与单请求发送共用 `execute_request`，所以脚本、断言、认证行为完全一致。
 
-use crate::runner::{execute_request, SendRequestInput};
+use crate::runner::SendRequestInput;
 use serde_json::{json, Value as J};
 
 #[derive(Debug, Clone, Default)]
@@ -59,7 +59,7 @@ pub async fn run_folder<F>(
     emit: F,
 ) -> J
 where
-    F: Fn(&str, J),
+    F: Fn(&str, J) + Sync,
 {
     let collection_uid = collection
         .get("uid")
@@ -172,7 +172,14 @@ where
             }),
         );
 
-        match execute_request(input).await {
+        // 脚本控制台日志与单请求一致：实时回推 main:console-log（参数保留结构）
+        let console_sink = |log: &crate::scripts::ScriptConsoleLog| {
+            emit(
+                "main:console-log",
+                json!({ "type": log.level, "args": log.args }),
+            );
+        };
+        match crate::runner::execute_request_with(input, Some(&console_sink)).await {
             Ok(response) => {
                 for (k, v) in &response.runtime_variables {
                     runtime_vars.insert(k.clone(), json!(v));

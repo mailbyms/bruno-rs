@@ -8,7 +8,7 @@
 
 use crate::interpolate::{interpolate, run_assertions, AssertionResult, Vars};
 use crate::model::{Auth, AuthTyped, HttpRequest};
-use crate::scripts::{error_result, run_script, ScriptTestResult};
+use crate::scripts::{error_result, run_script, ScriptConsoleLog, ScriptTestResult};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -148,6 +148,9 @@ pub struct ExecutedResponse {
     /// 脚本 `bru.setVar` / `req.setVar` 的增量，前端合并进 runtimeVariables
     pub runtime_variables: HashMap<String, String>,
     pub script_logs: Vec<String>,
+    /// 脚本 console.* 的结构化日志（同时会以 `main:console-log` 事件实时回推）
+    #[serde(default)]
+    pub console_logs: Vec<ScriptConsoleLog>,
     pub script_errors: Vec<String>,
     /// 响应的 Set-Cookie，由命令层写入 cookie jar
     #[serde(default)]
@@ -197,6 +200,19 @@ fn shallow_overlay(base: Option<&serde_json::Value>, overlay: &serde_json::Value
 /// 后端只读 `request`/`root` 就会拿到**上一次保存的旧值**——表现是
 /// 「认证方式下拉已经选了 Bearer / token 已填，发出去的请求却没有 Authorization」，
 /// 改 header、body、query、变量也一样不生效。入口统一合并一次，后续只看生效结构。
+fn record_console(
+    into: &mut Vec<ScriptConsoleLog>,
+    incoming: Vec<ScriptConsoleLog>,
+    sink: Option<&(dyn Fn(&ScriptConsoleLog) + Send + Sync)>,
+) {
+    for log in incoming {
+        if let Some(callback) = sink {
+            callback(&log);
+        }
+        into.push(log);
+    }
+}
+
 pub fn merge_draft(node: &serde_json::Value) -> serde_json::Value {
     let Some(src) = node.as_object() else {
         return node.clone();
@@ -597,7 +613,16 @@ fn collection_path(input: &SendRequestInput) -> String {
         .unwrap_or_default()
 }
 
-pub async fn execute_request(mut input: SendRequestInput) -> anyhow::Result<ExecutedResponse> {
+pub async fn execute_request(input: SendRequestInput) -> anyhow::Result<ExecutedResponse> {
+    execute_request_with(input, None).await
+}
+
+/// 带控制台日志回调的请求执行：脚本里每次 `console.*` 都会立刻回调，
+/// 这样脚本先在请求失败前打出的日志也不会丢（原版 Electron 是实时发送事件）。
+pub async fn execute_request_with(
+    mut input: SendRequestInput,
+    on_console: Option<&(dyn Fn(&ScriptConsoleLog) + Send + Sync)>,
+) -> anyhow::Result<ExecutedResponse> {
     // 前端把未保存的编辑放在 draft 里；先合并，否则认证/头/body/参数全是旧值。
     input.item = merge_draft(&input.item);
     input.collection = merge_draft(&input.collection);
@@ -618,6 +643,7 @@ pub async fn execute_request(mut input: SendRequestInput) -> anyhow::Result<Exec
     let mut item = input.item.clone();
     let mut pre_tests: Vec<ScriptTestResult> = vec![];
     let mut logs: Vec<String> = vec![];
+    let mut console_logs: Vec<ScriptConsoleLog> = vec![];
     let mut script_errors: Vec<String> = vec![];
     let mut body_override: Option<String> = None;
     let mut script_vars: HashMap<String, String> = HashMap::new();
@@ -647,6 +673,7 @@ pub async fn execute_request(mut input: SendRequestInput) -> anyhow::Result<Exec
                     script_vars.insert(k, v);
                 }
                 logs.extend(out.logs);
+                record_console(&mut console_logs, out.console_logs, on_console);
                 script_errors.extend(out.errors);
                 pre_tests.extend(out.tests);
                 body_override = out.body_override;
@@ -1085,6 +1112,7 @@ pub async fn execute_request(mut input: SendRequestInput) -> anyhow::Result<Exec
             Ok(out) => {
                 test_results.extend(out.tests);
                 logs.extend(out.logs);
+                record_console(&mut console_logs, out.console_logs, on_console);
                 script_errors.extend(out.errors);
             }
             Err(e) => test_results.push(error_result("tests 脚本执行失败", &e)),
@@ -1107,6 +1135,7 @@ pub async fn execute_request(mut input: SendRequestInput) -> anyhow::Result<Exec
             Ok(out) => {
                 post_tests.extend(out.tests);
                 logs.extend(out.logs);
+                record_console(&mut console_logs, out.console_logs, on_console);
                 script_errors.extend(out.errors);
                 if let Some(body) = out.body_override {
                     let _ = body;
@@ -1161,6 +1190,7 @@ pub async fn execute_request(mut input: SendRequestInput) -> anyhow::Result<Exec
         post_response_test_results: post_tests,
         runtime_variables: script_vars,
         script_logs: logs,
+        console_logs,
         script_errors,
         set_cookies,
     })
@@ -1186,6 +1216,7 @@ fn error_response(started: &Instant, error: String) -> ExecutedResponse {
         post_response_test_results: vec![],
         runtime_variables: HashMap::new(),
         script_logs: vec![],
+        console_logs: vec![],
         script_errors: vec![],
         set_cookies: vec![],
     }

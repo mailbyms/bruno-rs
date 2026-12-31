@@ -22,6 +22,15 @@ pub struct ScriptTestResult {
     pub error: Option<String>,
 }
 
+/// 脚本 `console.*` 产生的一条日志。`type` 取 log/info/warn/error/debug，
+/// `args` 是保留结构的参数（对象/数组/Set/Map 等），供前端 DevTools 控制台渲染。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScriptConsoleLog {
+    #[serde(rename = "type")]
+    pub level: String,
+    pub args: Vec<J>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ScriptOutcome {
     /// 脚本修改后的 request（UI 形状）
@@ -34,6 +43,8 @@ pub struct ScriptOutcome {
     pub body_override: Option<String>,
     pub tests: Vec<ScriptTestResult>,
     pub logs: Vec<String>,
+    /// 结构化控制台日志（与 `logs` 并存，`logs` 保留给既有脚本日志展示）
+    pub console_logs: Vec<ScriptConsoleLog>,
     pub errors: Vec<String>,
 }
 
@@ -45,6 +56,7 @@ const PRELUDE: &str = r#"
   const envVars = {};
   const results = [];
   const logs = [];
+  const consoleLogs = [];
   const errors = [];
   const fmt = (v) => { try { return typeof v === 'string' ? v : JSON.stringify(v); } catch (e) { return String(v); } };
   const deepEqual = (a, b) => {
@@ -133,11 +145,51 @@ const PRELUDE: &str = r#"
       results.push({ status: 'fail', description: String(name), error: (e && (e.message || e)) ? String(e.message || e) : 'failed' });
     }
   };
+  // 控制台参数序列化：保留对象/数组结构，Set/Map/undefined/Function 用 __brunoType
+  // 包装，与前端 Devtools Console 的 transformBrunoTypes 约定一致。
+  const logArg = (v) => {
+    const seen = new WeakSet();
+    const walk = (x) => {
+      if (x === undefined) return { __brunoType: 'undefined' };
+      if (x === null) return null;
+      const t = typeof x;
+      if (t === 'string' || t === 'number' || t === 'boolean') return x;
+      if (t === 'bigint') return String(x) + 'n';
+      if (t === 'symbol') return String(x);
+      if (t === 'function') return { __brunoType: 'Function', __brunoValue: String(x) };
+      if (seen.has(x)) return '[Circular]';
+      seen.add(x);
+      if (x instanceof Error) {
+        return { name: x.name, message: x.message, stack: x.stack };
+      }
+      if (x instanceof Date) { try { return x.toISOString(); } catch (e) { return String(x); } }
+      if (x instanceof RegExp) return String(x);
+      if (typeof Set !== 'undefined' && x instanceof Set) {
+        return { __brunoType: 'Set', __brunoValue: Array.from(x).map(walk) };
+      }
+      if (typeof Map !== 'undefined' && x instanceof Map) {
+        return { __brunoType: 'Map', __brunoValue: Array.from(x.entries()).map((entry) => [walk(entry[0]), walk(entry[1])]) };
+      }
+      if (Array.isArray(x)) return x.map(walk);
+      const out = {};
+      Object.keys(x).forEach((k) => {
+        try { out[k] = walk(x[k]); } catch (e) { out[k] = String(x[k]); }
+      });
+      return out;
+    };
+    try { return walk(v); } catch (e) { return String(v); }
+  };
+  const pushConsole = (type, a) => {
+    const text = a.map(fmt).join(' ');
+    logs.push(type === 'warn' ? '[warn] ' + text : type === 'error' ? '[error] ' + text : text);
+    consoleLogs.push({ type: type, args: a.map(logArg) });
+  };
   globalThis.console = {
-    log: (...a) => logs.push(a.map(fmt).join(' ')),
-    info: (...a) => logs.push(a.map(fmt).join(' ')),
-    warn: (...a) => logs.push('[warn] ' + a.map(fmt).join(' ')),
-    error: (...a) => logs.push('[error] ' + a.map(fmt).join(' ')),
+    log: (...a) => pushConsole('log', a),
+    info: (...a) => pushConsole('info', a),
+    warn: (...a) => pushConsole('warn', a),
+    error: (...a) => pushConsole('error', a),
+    debug: (...a) => pushConsole('debug', a),
   };
   const reqImpl = Object.assign({ url: '', method: 'GET', headers: [], body: null }, input.request || {});
   globalThis.bru = {
@@ -353,6 +405,7 @@ const PRELUDE: &str = r#"
       envVars: envVars,
       results: results,
       logs: logs,
+      consoleLogs: consoleLogs,
       errors: errors,
       bodyOverride: reqImpl.__bodyOverride || null,
     }),
@@ -410,6 +463,27 @@ pub fn run_script(code: &str, input: &J) -> Result<ScriptOutcome, String> {
         .get("logs")
         .and_then(|v| v.as_array())
         .map(|arr| arr.iter().filter_map(|v| v.as_str()).map(|s| s.to_string()).collect())
+        .unwrap_or_default();
+    outcome.console_logs = parsed
+        .get("consoleLogs")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let level = item
+                        .get("type")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("log")
+                        .to_string();
+                    let args = item
+                        .get("args")
+                        .and_then(|v| v.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    Some(ScriptConsoleLog { level, args })
+                })
+                .collect()
+        })
         .unwrap_or_default();
     outcome.errors = parsed
         .get("errors")
@@ -569,5 +643,33 @@ mod tests {
         let input = serde_json::json!({"request": {"body": {"mode": "json", "json": "{}"}}});
         let out = run_script("req.setBody(JSON.stringify({x:1}))", &input).unwrap();
         assert_eq!(out.body_override.as_deref(), Some(r#"{"x":1}"#));
+    }
+
+    #[test]
+    fn console_logs_keep_types_and_structure() {
+        let input = serde_json::json!({});
+        let code = r#"
+            console.log('hello', 1, { a: 1, b: ['x'] });
+            console.warn('careful');
+            console.error('bad');
+            console.debug('detail');
+            console.info(new Set([1, 2]));
+        "#;
+        let out = run_script(code, &input).unwrap();
+        assert!(out.errors.is_empty(), "{:?}", out.errors);
+        assert_eq!(out.console_logs.len(), 5);
+        assert_eq!(out.console_logs[0].level, "log");
+        assert_eq!(out.console_logs[0].args[0], serde_json::json!("hello"));
+        assert_eq!(out.console_logs[0].args[1], serde_json::json!(1));
+        assert_eq!(out.console_logs[0].args[2]["a"], serde_json::json!(1));
+        assert_eq!(out.console_logs[0].args[2]["b"][0], serde_json::json!("x"));
+        assert_eq!(out.console_logs[1].level, "warn");
+        assert_eq!(out.console_logs[2].level, "error");
+        assert_eq!(out.console_logs[3].level, "debug");
+        assert_eq!(out.console_logs[4].args[0]["__brunoType"], serde_json::json!("Set"));
+        assert_eq!(out.console_logs[4].args[0]["__brunoValue"][0], serde_json::json!(1));
+        // 旧的字符串日志保持兼容（Tests 页签等仍在用 scriptLogs）
+        assert_eq!(out.logs.len(), 5);
+        assert_eq!(out.logs[1], "[warn] careful");
     }
 }

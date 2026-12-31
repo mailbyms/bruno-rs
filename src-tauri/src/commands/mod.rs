@@ -8,13 +8,15 @@ pub mod fsops;
 pub mod git;
 pub mod grpc;
 pub mod oauth2;
+pub mod performance;
 pub mod prefs;
 pub mod run;
+pub mod terminal;
 pub mod workspace;
 pub mod ws;
 
 use crate::state::AppState;
-use bruno_core::{Collection, SendRequestInput, execute_request};
+use bruno_core::{execute_request_with, Collection, SendRequestInput};
 use serde_json::json;
 use std::path::PathBuf;
 use tauri::{Emitter, Manager, State};
@@ -503,10 +505,19 @@ pub async fn send_http_request(
     // （drop 掉 reqwest 的 future 即断开连接），前端据此从「取消」回到「发送」。
     let cancel_token = cancel_token_uid.unwrap_or_default();
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    // 脚本 console.* 实时回推给前端 DevTools 控制台（通道名与原版一致）
+    let emit_console = |log: &bruno_core::scripts::ScriptConsoleLog| {
+        let _ = app.emit(
+            "main:console-log",
+            json!({ "type": log.level, "args": log.args }),
+        );
+    };
+    let console_sink: Option<&(dyn Fn(&bruno_core::scripts::ScriptConsoleLog) + Send + Sync)> =
+        Some(&emit_console);
     if cancel_token.is_empty() {
         // 没有取消句柄时保留 tx，让 rx 永远 pending
         let _keep = tx;
-        let response = execute_request(input)
+        let response = execute_request_with(input, console_sink)
             .await
             .map_err(|e| format!("{e}"))?;
         return finish_response(&app, &state, response);
@@ -519,7 +530,7 @@ pub async fn send_http_request(
         .insert(cancel_token.clone(), tx);
 
     let result = tokio::select! {
-        res = execute_request(input) => {
+        res = execute_request_with(input, console_sink) => {
             state.inflight_cancel.lock().unwrap().remove(&cancel_token);
             res.map_err(|e| format!("{e}"))?
         }

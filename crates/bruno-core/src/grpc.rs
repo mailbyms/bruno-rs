@@ -700,6 +700,23 @@ mod script_hooks {
     }
 
     #[test]
+    fn scripts_emit_console_logs_for_devtools() {
+        let scripts = GrpcScripts {
+            before_message_send: "console.log('hi', { a: 1 }); console.warn('careful');".to_string(),
+            ..Default::default()
+        };
+        let (host, events) = host(scripts, &[]);
+        hook_before_message_send(&host, "{}", 0);
+
+        let logs = find(&events, "main:console-log");
+        assert_eq!(logs.len(), 2, "两个 console 调用各推一条");
+        assert_eq!(logs[0]["type"], json!("log"));
+        assert_eq!(logs[0]["args"][0], json!("hi"));
+        assert_eq!(logs[0]["args"][1]["a"], json!(1));
+        assert_eq!(logs[1]["type"], json!("warn"));
+    }
+
+    #[test]
     fn hooks_emit_test_results_with_script_type_and_index() {
         let scripts = GrpcScripts {
             before_message_send: "pm.test('payload ok', () => pm.expect(1).to.equal(1));".to_string(),

@@ -37,6 +37,27 @@ const StyledWrapper = styled.div`
     outline: none;
   }
 
+  .status-bar-devtools-group {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .status-bar-button.devtools-entry {
+    border-radius: 3px;
+    color: inherit;
+    transition: background-color 0.15s ease;
+
+    &:hover {
+      background: ${(props) => props.theme.sidebarHover || 'rgba(128, 128, 128, 0.12)'};
+    }
+
+    &.active {
+      background: ${(props) => props.theme.sidebarHover || 'rgba(128, 128, 128, 0.16)'};
+      color: ${(props) => props.theme.text};
+    }
+  }
+
   .console-button-content {
     display: flex;
     align-items: center;

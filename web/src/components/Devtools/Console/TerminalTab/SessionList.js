@@ -75,6 +75,16 @@ const StyledSessionList = styled.div`
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+
+  .session-shell {
+    font-size: 10px;
+    color: ${(props) => props.theme.textSecondary || '#888'};
+    opacity: 0.85;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding-right: 24px;
+  }
 `;
 
 const SessionList = ({ sessions, activeSessionId, onSelectSession, onCloseSession }) => {
@@ -105,10 +115,8 @@ const SessionList = ({ sessions, activeSessionId, onSelectSession, onCloseSessio
   };
 
   const getFullPath = (session) => {
-    if (session.cwd) {
-      return session.cwd;
-    }
-    return '~ (Home Directory)';
+    const path = session.cwd || '~ (Home Directory)';
+    return session.shellName ? `${session.shellName} · ${path}` : path;
   };
 
   return (
@@ -130,8 +138,13 @@ const SessionList = ({ sessions, activeSessionId, onSelectSession, onCloseSessio
             >
               <div className="session-name">
                 <IconTerminal className="session-icon" size={14} />
-                <span>{name}</span>
+                <span data-no-translate>{name}</span>
               </div>
+              {session.shellName && (
+                <div className="session-shell" data-no-translate>
+                  {session.shellName}
+                </div>
+              )}
               <div
                 className="session-close-btn"
                 data-testid={`session-close-${idx}`}

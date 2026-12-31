@@ -20,8 +20,8 @@ const StyledWrapper = styled.div`
   }
 
   .terminal-sessions-sidebar {
-    width: 200px;
-    min-width: 200px;
+    width: 220px;
+    min-width: 220px;
     border-right: 1px solid ${(props) => props.theme.border || 'rgba(255, 255, 255, 0.08)'};
     background: ${(props) => props.theme.sidebarBackground || props.theme.background};
     display: flex;
@@ -38,6 +38,62 @@ const StyledWrapper = styled.div`
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 6px;
+
+    > span {
+      flex: 0 0 auto;
+      white-space: nowrap;
+    }
+  }
+
+  .terminal-header-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 4px;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .terminal-new-session-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 2px;
+    flex: 0 0 auto;
+    background: transparent;
+    border: none;
+    border-radius: 4px;
+    color: ${(props) => props.theme.textSecondary || '#888'};
+    cursor: pointer;
+
+    &:hover {
+      color: ${(props) => props.theme.text};
+      background: ${(props) => props.theme.sidebarHover || 'rgba(128, 128, 128, 0.12)'};
+    }
+  }
+
+  .terminal-shell-select {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 118px;
+    font-size: 12px;
+    padding: 1px 2px;
+    border-radius: 4px;
+    border: 1px solid ${(props) => props.theme.border || 'rgba(255, 255, 255, 0.12)'};
+    background: ${(props) => props.theme.sidebarBackground || props.theme.background};
+    color: ${(props) => props.theme.text};
+    outline: none;
+    cursor: pointer;
+
+    &:focus {
+      border-color: ${(props) => props.theme.primary.subtle};
+    }
+
+    option {
+      background: ${(props) => props.theme.background.base};
+      color: ${(props) => props.theme.text};
+    }
   }
 
   .terminal-sessions-list {

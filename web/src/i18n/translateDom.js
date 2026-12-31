@@ -443,6 +443,12 @@ const PHRASES = {
   'Loading sessions...': '正在加载会话...',
   'No active sessions': '暂无活动会话',
   'No terminal session selected': '未选择终端会话',
+  'Open Console': '打开控制台',
+  'Open Network': '打开网络',
+  'Open Performance': '打开性能',
+  'Open Terminal': '打开终端',
+  'Shell': '终端类型',
+  'Shell for new sessions': '新建会话使用的终端类型',
   'Total CPU usage': '总 CPU 使用率',
   'Current CPU usage': '当前 CPU 使用率',
   'Total memory usage': '总内存使用量',
@@ -753,7 +759,9 @@ const ATTRS = ['placeholder', 'title', 'aria-label', 'alt'];
 // 的文本节点直接改写（例如 79 字符的英文占位文案缩成 33 字符中文），ProseMirror
 // 认为的文档长度与 DOM 文本节点长度就不再一致，点击空白区域同步选区时
 // Selection.extend 会抛出 IndexSizeError（offset 超出文本节点长度）。
-const SKIP_SELECTOR = '[data-no-translate], [contenteditable="true"], .ProseMirror, .cm-editor, .CodeMirror, .monaco-editor, pre, code, textarea, script, style';
+// `.xterm`（内嵌终端输出）与 `.log-message`（DevTools 控制台日志）是运行期数据，
+// 逐词翻译会改写命令输出/脚本日志内容，必须跳过。
+const SKIP_SELECTOR = '[data-no-translate], [contenteditable="true"], .ProseMirror, .cm-editor, .CodeMirror, .monaco-editor, .xterm, .log-message, pre, code, textarea, script, style';
 
 const sourceOf = new WeakMap(); // node -> 原文
 const translatedOf = new WeakMap(); // node -> 译文（文本节点）或 Map<attr, 译文>

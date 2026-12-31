@@ -14,9 +14,20 @@ mod oauth2;
 mod oauth2_store;
 mod paths;
 mod state;
+mod terminal;
 mod watcher;
 
 use tauri::{Emitter, Manager};
+
+/// 启动窗口尺寸：取桌面可用区域（已扣除任务栏等）的 `ratio`（默认 80%），
+/// 同时不低于配置里的最小尺寸、不超出可用区域。
+fn startup_window_size(available: (f64, f64), minimum: (f64, f64), ratio: f64) -> (f64, f64) {
+    let (avail_w, avail_h) = available;
+    let (min_w, min_h) = minimum;
+    let width = (avail_w * ratio).max(min_w).min(avail_w);
+    let height = (avail_h * ratio).max(min_h).min(avail_h);
+    (width.floor(), height.floor())
+}
 
 /// 单实例模式下，第二个进程进入这里：把已有窗口提到前台，顺带把它的集合路径转交过去。
 fn focus_existing_instance<R: tauri::Runtime>(app: &tauri::AppHandle<R>, argv: &[String]) {
@@ -75,6 +86,9 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(state)
+        // DevTools：终端 PTY 会话与性能面板监控
+        .manage(terminal::TerminalManager::new())
+        .manage(commands::performance::MonitorState::default())
         // OAuth2 授权进行状态（取消 / 进度查询）
         .manage(oauth2::FlowState::default());
 
@@ -261,6 +275,17 @@ pub fn run() {
             commands::grpc::grpc_generate_sample_message,
             commands::grpc::grpc_generate_grpcurl,
             commands::grpc::grpc_has_method,
+            // DevTools：终端 / 性能
+            commands::terminal::terminal_create,
+            commands::terminal::terminal_list_shells,
+            commands::terminal::terminal_list_sessions,
+            commands::terminal::terminal_attach,
+            commands::terminal::terminal_input,
+            commands::terminal::terminal_resize,
+            commands::terminal::terminal_kill,
+            commands::performance::start_system_monitoring,
+            commands::performance::stop_system_monitoring,
+            commands::performance::is_system_monitoring_active,
         ])
         .setup(|app| {
             // 主窗口配置统一写在 tauri.conf.json（create:false），这里按平台覆写窗口装饰后再创建：
@@ -294,6 +319,23 @@ pub fn run() {
                     x: 16.0,
                     y: 16.5,
                 });
+            }
+            // 启动窗口取主屏可用区域（扣掉任务栏）的 80%：按缩放换算成逻辑像素写回配置；
+            // tauri 的 center:true 会在 work_area 内自动居中，这里只需改尺寸。
+            if let Ok(Some(monitor)) = app.primary_monitor() {
+                let scale = monitor.scale_factor();
+                let work_area = monitor.work_area();
+                let available = (
+                    work_area.size.width as f64 / scale,
+                    work_area.size.height as f64 / scale,
+                );
+                let minimum = (
+                    window_config.min_width.unwrap_or(0.0),
+                    window_config.min_height.unwrap_or(0.0),
+                );
+                let (width, height) = startup_window_size(available, minimum, 0.8);
+                window_config.width = width;
+                window_config.height = height;
             }
             tauri::WebviewWindowBuilder::from_config(app.handle(), &window_config)?.build()?;
 
@@ -357,5 +399,30 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("failed to build bruno-rs")
-        .run(|_app, _event| {});
+        .run(|app, event| {
+            // 退出时清理终端子进程，避免 PowerShell/bash 残留在后台
+            if let tauri::RunEvent::Exit = event {
+                if let Some(manager) = app.try_state::<terminal::TerminalManager>() {
+                    manager.kill_all();
+                }
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::startup_window_size;
+
+    #[test]
+    fn startup_size_uses_eighty_percent_of_available_area() {
+        assert_eq!(startup_window_size((1920.0, 1040.0), (960.0, 600.0), 0.8), (1536.0, 832.0));
+        assert_eq!(startup_window_size((2560.0, 1400.0), (960.0, 600.0), 0.8), (2048.0, 1120.0));
+    }
+
+    #[test]
+    fn startup_size_respects_minimum_and_available_bounds() {
+        // 可用区域很小：80% 不足最小尺寸，但仍不超过可用区域
+        assert_eq!(startup_window_size((1000.0, 700.0), (960.0, 600.0), 0.8), (960.0, 600.0));
+        assert_eq!(startup_window_size((800.0, 500.0), (960.0, 600.0), 0.8), (800.0, 500.0));
+    }
 }

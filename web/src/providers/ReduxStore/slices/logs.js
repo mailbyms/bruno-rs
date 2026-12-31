@@ -85,6 +85,13 @@ export const logsSlice = createSlice({
     openConsole: (state) => {
       state.isConsoleOpen = true;
     },
+    // 打开底部工具面板并直接切到指定标签（控制台 / 网络 / 性能 / 终端）
+    openConsoleTab: (state, action) => {
+      state.isConsoleOpen = true;
+      if (action.payload) {
+        state.activeTab = action.payload;
+      }
+    },
     closeConsole: (state) => {
       state.isConsoleOpen = false;
     },
@@ -132,6 +139,7 @@ export const {
   clearLogs,
   clearDebugErrors,
   openConsole,
+  openConsoleTab,
   closeConsole,
   setActiveTab,
   updateFilter,

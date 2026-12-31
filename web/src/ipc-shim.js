@@ -605,6 +605,30 @@ const COMMAND_MAP = {
   'grpc:load-methods-reflection': { cmd: 'grpc_load_methods_reflection', args: (a) => ({ payload: a[0] || {} }) },
   'grpc:generate-sample-message': { cmd: 'grpc_generate_sample_message', args: (a) => ({ payload: a[0] || {} }) },
   'grpc:generate-grpcurl': { cmd: 'grpc_generate_grpcurl', args: (a) => ({ payload: a[0] || {} }) },
+
+  // ---- DevTools：终端 / 性能 ----
+  'terminal:create': {
+    cmd: 'terminal_create',
+    args: (a) => ({ cwd: a[0]?.cwd ?? null, shell: a[0]?.shell ?? null })
+  },
+  'terminal:list-shells': { cmd: 'terminal_list_shells', args: () => ({}) },
+  'terminal:list-sessions': { cmd: 'terminal_list_sessions', args: () => ({}) },
+  'terminal:attach': { cmd: 'terminal_attach', args: (a) => ({ sessionId: a[0] ?? '' }) },
+  'terminal:input': {
+    cmd: 'terminal_input',
+    args: (a) => ({ sessionId: a[0] ?? '', data: typeof a[1] === 'string' ? a[1] : '' })
+  },
+  'terminal:resize': {
+    cmd: 'terminal_resize',
+    args: (a) => ({ sessionId: a[0] ?? '', cols: a[1]?.cols ?? null, rows: a[1]?.rows ?? null })
+  },
+  'terminal:kill': { cmd: 'terminal_kill', args: (a) => ({ sessionId: a[0] ?? '' }) },
+  'renderer:start-system-monitoring': {
+    cmd: 'start_system_monitoring',
+    args: (a) => ({ intervalMs: a[0] ?? 2000 })
+  },
+  'renderer:stop-system-monitoring': { cmd: 'stop_system_monitoring', args: () => ({}) },
+  'renderer:is-system-monitoring-active': { cmd: 'is_system_monitoring_active', args: () => ({}) },
 };
 
 // 无需后端实现的通道：返回安全默认值，保证前端流程不中断
@@ -614,12 +638,11 @@ const PASS_THROUGH = [];
 const EMPTY_RESPONSES = {
   'renderer:load-workspace-api-specs': [],
   'renderer:load-workspace-apispecs': [],
-  // TerminalTab 在启动时（尤其_devTools 快照把 terminal 设为 activeTab 时）
-  // 会对返回值直接取 .length/.find；终端后端未实现时必须返回空数组。
-  'terminal:list-sessions': [],
 };
 
 const listeners = new Map();
+// 已向 Tauri 注册监听的通道（terminal:* 的事件名带动态 sessionId，按需桥接）
+const bridgedEvents = new Set();
 
 async function invoke(channel, ...args) {
   const mapping = COMMAND_MAP[channel];
@@ -657,6 +680,11 @@ function send(channel, ...args) {
 function on(channel, handler) {
   if (!listeners.has(channel)) listeners.set(channel, new Set());
   listeners.get(channel).add(handler);
+  // terminal:data:<sessionId> / terminal:exit:<sessionId> 这类动态事件：
+  // 首次被监听的通道即时向 Tauri 注册事件桥
+  if (!bridgedEvents.has(channel) && channel.startsWith('terminal:')) {
+    registerBridge(channel);
+  }
   return () => {
     const set = listeners.get(channel);
     if (set) set.delete(handler);
@@ -668,6 +696,7 @@ window.__EVLOG__ = window.__EVLOG__ || [];
 window.__SHIM_HANDLERS__ = listeners;
 
 function registerBridge(eventName) {
+  bridgedEvents.add(eventName);
   listenFn(eventName, (event) => {
     window.__EVLOG__.push({ event: eventName, at: Date.now(), handlerCount: listeners.get(eventName)?.size || 0 });
     const set = listeners.get(eventName);
@@ -710,6 +739,8 @@ const BRIDGED_EVENTS = [
   'grpc:request', 'grpc:message', 'grpc:response', 'grpc:metadata', 'grpc:status',
   'grpc:error', 'grpc:server-end-stream', 'grpc:server-cancel-stream',
   'grpc:connections-changed', 'grpc:script-error', 'grpc:test-results',
+  // DevTools：脚本 console.* 日志与性能面板资源采样
+  'main:console-log', 'main:filesync-system-resources',
 ];
 for (const eventName of BRIDGED_EVENTS) registerBridge(eventName);
 
@@ -729,6 +760,10 @@ window.ipcRenderer = {
   once(channel, handler) {
     const off = on(channel, (...args) => { off(); handler(...args); });
     return off;
+  },
+  removeAllListeners(channel) {
+    if (channel === undefined) listeners.clear();
+    else listeners.delete(channel);
   },
   getFilePath(file) { return typeof file?.path === 'string' ? file.path : ''; },
   openExternal(url) { return invoke('renderer:app-open-external', url); },

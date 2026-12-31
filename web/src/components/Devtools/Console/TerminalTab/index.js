@@ -3,6 +3,7 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { IconTerminal2, IconPlus } from '@tabler/icons';
 import { useTheme } from 'providers/Theme';
+import { usePersistedState } from 'hooks/usePersistedState';
 import StyledWrapper from './StyledWrapper';
 import SessionList from './SessionList';
 import '@xterm/xterm/css/xterm.css';
@@ -92,7 +93,11 @@ const createTerminalForSession = (sessionId, terminalTheme) => {
     terminal,
     fitAddon,
     inputDisposable,
-    resizeDisposable
+    resizeDisposable,
+    // 初始输出回放完成前，先缓存实时到达的数据块（见 hydrateTerminal）
+    pendingWrites: [],
+    hydrated: false,
+    hydrating: false
   };
 
   terminalInstances.set(sessionId, instance);
@@ -103,6 +108,10 @@ const createTerminalForSession = (sessionId, terminalTheme) => {
       if (!data) return;
       const instance = terminalInstances.get(sessionId);
       if (instance && instance.terminal) {
+        if (!instance.hydrated) {
+          instance.pendingWrites.push(data);
+          return;
+        }
         try {
           instance.terminal.write(data);
         } catch (err) {
@@ -116,6 +125,13 @@ const createTerminalForSession = (sessionId, terminalTheme) => {
       const instance = terminalInstances.get(sessionId);
       if (instance && instance.terminal) {
         try {
+          // 退出前先把缓存和暂存的初始输出按顺序写入
+          if (!instance.hydrated) {
+            const queued = instance.pendingWrites.join('');
+            instance.pendingWrites = [];
+            if (queued) instance.terminal.write(queued);
+            instance.hydrated = true;
+          }
           instance.terminal.write(msg);
         } catch (err) {
           console.warn('Failed to write terminal exit message:', err);
@@ -162,6 +178,34 @@ const cleanupTerminalInstance = (sessionId) => {
   }
 };
 
+// 挂载后向后端取回启动阶段暂存的输出（提示符等），再转为实时流。
+// 先等 Tauri 事件监听注册完成，期间到达的实时数据由 pendingWrites 缓存，最后按顺序写入。
+const hydrateTerminal = async (sessionId) => {
+  const instance = terminalInstances.get(sessionId);
+  if (!instance || instance.hydrated || instance.hydrating || !window.ipcRenderer) return;
+  instance.hydrating = true;
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const initial = await window.ipcRenderer.invoke('terminal:attach', sessionId);
+    if (terminalInstances.get(sessionId) !== instance) return;
+    if (instance.hydrated) return;
+    const queued = instance.pendingWrites.join('');
+    instance.pendingWrites = [];
+    instance.hydrated = true;
+    const text = (typeof initial === 'string' ? initial : '') + queued;
+    if (text) instance.terminal?.write(text);
+  } catch (err) {
+    if (terminalInstances.get(sessionId) === instance && !instance.hydrated) {
+      const queued = instance.pendingWrites.join('');
+      instance.pendingWrites = [];
+      instance.hydrated = true;
+      if (queued) instance.terminal?.write(queued);
+    }
+  } finally {
+    instance.hydrating = false;
+  }
+};
+
 const openTerminalIntoContainer = async (container, sessionId, terminalTheme) => {
   if (!container || !sessionId) return;
 
@@ -176,6 +220,8 @@ const openTerminalIntoContainer = async (container, sessionId, terminalTheme) =>
       container.appendChild(terminal.element);
     }
   }
+
+  hydrateTerminal(sessionId);
 
   await new Promise((resolve) => setTimeout(resolve, 50));
   try {
@@ -218,8 +264,36 @@ const TerminalTab = () => {
   const [sessions, setSessions] = useState([]);
   const [activeSessionId, setActiveSessionId] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
+  // 可选 Shell 列表与本地下拉选择（类似 VS Code 的终端配置文件切换）
+  const [shells, setShells] = useState([]);
+  const [selectedShell, setSelectedShell] = usePersistedState({ key: 'devtools-terminal-shell', default: '' });
   const { theme } = useTheme();
   const terminalTheme = getTerminalTheme(theme);
+
+  // 读取本机可用 Shell；已保存的选择失效时回落到默认 Shell
+  useEffect(() => {
+    if (!window.ipcRenderer) return undefined;
+    let cancelled = false;
+    const loadShells = async () => {
+      try {
+        const list = await window.ipcRenderer.invoke('terminal:list-shells');
+        if (cancelled) return;
+        const options = Array.isArray(list) ? list.filter((s) => s && s.id) : [];
+        setShells(options);
+        setSelectedShell((prev) => {
+          if (prev && options.some((s) => s.id === prev)) return prev;
+          const fallback = options.find((s) => s.isDefault) || options[0];
+          return fallback ? fallback.id : '';
+        });
+      } catch (err) {
+        console.error('Failed to load terminal shells:', err);
+      }
+    };
+    loadShells();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Load sessions list
   const loadSessions = useCallback(async (currentActiveSessionId = null) => {
@@ -256,11 +330,14 @@ const TerminalTab = () => {
 
   // Create new terminal session
   const createNewSession = useCallback(
-    async (cwd = null) => {
+    async (cwd = null, shellId = null) => {
       if (!window.ipcRenderer) return null;
 
       try {
-        const options = cwd ? { cwd } : {};
+        const options = {};
+        if (cwd) options.cwd = cwd;
+        const shell = shellId || selectedShell;
+        if (shell) options.shell = shell;
         const newSessionId = await window.ipcRenderer.invoke('terminal:create', options);
         if (newSessionId) {
           await loadSessions(newSessionId);
@@ -272,7 +349,7 @@ const TerminalTab = () => {
       }
       return null;
     },
-    [loadSessions]
+    [loadSessions, selectedShell]
   );
 
   // Listen for requests to open terminal at specific CWD
@@ -289,9 +366,13 @@ const TerminalTab = () => {
 
       const normalizedCwd = normalizePath(cwd);
 
-      // Check if session already exists at this CWD
+      // Check if session already exists at this CWD (and matches the selected shell)
       const sessionList = await window.ipcRenderer.invoke('terminal:list-sessions');
-      const existingSession = sessionList.find((s) => normalizePath(s.cwd) === normalizedCwd);
+      const existingSession = sessionList.find(
+        (s) =>
+          normalizePath(s.cwd) === normalizedCwd &&
+          (!selectedShell || !s.shell || s.shell === selectedShell)
+      );
 
       if (existingSession) {
         // Switch to existing session
@@ -308,7 +389,7 @@ const TerminalTab = () => {
     return () => {
       window.removeEventListener('terminal:open-at-cwd', handleOpenTerminalAtCwd);
     };
-  }, [loadSessions, createNewSession]);
+  }, [loadSessions, createNewSession, selectedShell]);
 
   // Close terminal session
   const closeSession = async (sessionId) => {
@@ -435,15 +516,36 @@ const TerminalTab = () => {
         <div className="terminal-sessions-sidebar">
           <div className="terminal-sessions-header">
             <span>Sessions</span>
-            <IconPlus
-              size={16}
-              style={{ cursor: 'pointer', color: '#888' }}
-              onClick={(e) => {
-                e.stopPropagation();
-                createNewSession();
-              }}
-              title="New Terminal Session"
-            />
+            <div className="terminal-header-actions">
+              {shells.length > 0 && (
+                <select
+                  className="terminal-shell-select"
+                  data-testid="terminal-shell-select"
+                  aria-label="Shell"
+                  title="Shell for new sessions"
+                  value={selectedShell}
+                  onChange={(e) => setSelectedShell(e.target.value)}
+                >
+                  {shells.map((shell) => (
+                    <option key={shell.id} value={shell.id} data-no-translate>
+                      {shell.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <button
+                type="button"
+                className="terminal-new-session-btn"
+                data-testid="terminal-new-session"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  createNewSession();
+                }}
+                title="New Terminal Session"
+              >
+                <IconPlus size={16} />
+              </button>
+            </div>
           </div>
           <div className="terminal-sessions-list">
             {isLoading ? (

@@ -78,6 +78,12 @@ impl ScriptHost {
                 return HookResult::default();
             }
         };
+        for log in &outcome.console_logs {
+            (self.emit)(
+                "main:console-log",
+                json!({ "type": log.level, "args": log.args }),
+            );
+        }
         if !outcome.errors.is_empty() {
             self.script_error(script_type, outcome.errors.join("\n"));
         }
