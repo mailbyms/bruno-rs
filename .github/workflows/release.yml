@@ -29,9 +29,12 @@ jobs:
       - name: Resolve release tag
         id: tag
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ inputs.tag }}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
             if [ -z "$TAG" ]; then
               VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
               TAG="v${VERSION}"
@@ -51,11 +54,11 @@ jobs:
       matrix:
         include:
           - platform: windows-latest
-            args: ""
+            args: "--features custom-protocol"
           - platform: macos-latest
-            args: "--target aarch64-apple-darwin"
+            args: "--target aarch64-apple-darwin --features custom-protocol"
           - platform: macos-latest
-            args: "--target x86_64-apple-darwin"
+            args: "--target x86_64-apple-darwin --features custom-protocol"
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
