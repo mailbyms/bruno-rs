@@ -12,8 +12,9 @@
 
 #![cfg_attr(not(target_os = "macos"), allow(dead_code, unused_imports))]
 
+use std::sync::atomic::Ordering;
 use tauri::menu::{AboutMetadata, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
-use tauri::{AppHandle, Emitter, Runtime};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 /// 需要前端执行的菜单动作。原生菜单项的 id 与前端 `AppMenu` 的 item id 保持一致。
 pub const ACTION_OPEN_COLLECTION: &str = "open-collection";
@@ -24,6 +25,7 @@ pub const ACTION_RESET_ZOOM: &str = "reset-zoom";
 pub const ACTION_ZOOM_IN: &str = "zoom-in";
 pub const ACTION_ZOOM_OUT: &str = "zoom-out";
 pub const ACTION_REPOSITORY: &str = "repository";
+pub const ACTION_QUIT: &str = "quit";
 
 const REPOSITORY_URL: &str = "https://github.com/mailbyms/bruno-rs";
 
@@ -59,6 +61,12 @@ pub fn build_macos_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<tauri::
         .accelerator("Cmd+-")
         .build(app)?;
     let repository = MenuItemBuilder::with_id(ACTION_REPOSITORY, "GitHub 仓库").build(app)?;
+    // 退出不放给预定义的 quit 项：它直接走 AppKit 的 terminate:，会绕过前端的
+    // 「未保存的改动」确认；改用普通菜单项显式绑定 Cmd+Q，菜单点击与快捷键
+    // 统一回推给前端的退出流程（与 Windows 关闭窗口 / Alt+F4 一致）。
+    let quit = MenuItemBuilder::with_id(ACTION_QUIT, "退出 Bruno RS")
+        .accelerator("Cmd+Q")
+        .build(app)?;
 
     // 预定义项默认是英文，这里显式给中文文案，和 Windows 自绘菜单保持一致
     let app_menu = SubmenuBuilder::new(app, "Bruno RS")
@@ -70,7 +78,7 @@ pub fn build_macos_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<tauri::
         .hide_others_with_text("隐藏其他")
         .show_all_with_text("显示全部")
         .separator()
-        .quit_with_text("退出 Bruno RS")
+        .item(&quit)
         .build()?;
 
     let file_menu = SubmenuBuilder::new(app, "文件")
@@ -136,6 +144,21 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: tauri::menu::Men
         ACTION_REPOSITORY => {
             let _ = tauri_plugin_opener::open_url(REPOSITORY_URL, None::<&str>);
         }
+        ACTION_QUIT => emit_quit_request(app),
         _ => {}
+    }
+}
+
+/// Cmd+Q / 菜单「退出 Bruno RS」：与窗口关闭走同一条「先确认草稿再退出」的流程。
+/// 前端还没就绪（启动中、JS 挂了）时事件没人接，直接退出，避免应用退不掉。
+fn emit_quit_request<R: Runtime>(app: &AppHandle<R>) {
+    let ui_ready = app
+        .try_state::<crate::state::AppState>()
+        .map(|state| state.ui_ready.load(Ordering::SeqCst))
+        .unwrap_or(false);
+    if ui_ready {
+        let _ = app.emit("main:start-quit-flow", ());
+    } else {
+        app.exit(0);
     }
 }

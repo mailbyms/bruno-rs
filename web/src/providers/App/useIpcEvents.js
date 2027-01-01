@@ -46,7 +46,8 @@ import {
 import { workspaceDotEnvUpdateEvent, setWorkspaceDotEnvVariables } from 'providers/ReduxStore/slices/workspaces';
 import toast from 'react-hot-toast';
 import { useDispatch, useStore } from 'react-redux';
-import { isElectron } from 'utils/common/platform';
+import { isElectron, isMacOS } from 'utils/common/platform';
+import { requestQuit } from './ConfirmAppClose/quitRequest';
 import { globalEnvironmentsUpdateEvent, updateGlobalEnvironments, _clearScriptGlobalEnvBaseline } from 'providers/ReduxStore/slices/global-environments';
 import { collectionAddOauth2CredentialsByUrl, collectionClearOauth2CredentialsByCredentialsId, updateCollectionLoadingState, collectionLoadedFromTree, expandCollection, updateCollectionMountStatus } from 'providers/ReduxStore/slices/collections/index';
 import { migrationProgressEvent } from 'providers/ReduxStore/slices/collection-migration';
@@ -161,9 +162,9 @@ const useIpcEvents = () => {
       dispatch(setIsOpeningCollection(true));
     });
 
-    // macOS 原生菜单的视图类命令：缩放要同步偏好（设置页显示同一份值），
-    // 开发者工具直接走现有通道。
-    const removeMenuCommandListener = ipcRenderer.on('main:menu-command', (command) => {
+    // 菜单视图类命令（原生菜单点击/快捷键、macOS 键盘兜底共用同一套动作）：
+    // 缩放要同步偏好（设置页显示同一份值），开发者工具直接走现有通道。
+    const runMenuCommand = (command) => {
       if (command === 'toggle-devtools') {
         ipcRenderer.invoke('renderer:toggle-devtools');
         return;
@@ -179,6 +180,10 @@ const useIpcEvents = () => {
       const next = nextZoomPercentage(current, command);
       // 只改偏好；缩放的实际应用由 AppProvider 的 effect 统一处理
       dispatch(savePreferences(withZoomPercentage(preferences, next)));
+    };
+
+    const removeMenuCommandListener = ipcRenderer.on('main:menu-command', (command) => {
+      runMenuCommand(command);
     });
 
     const removeWorkspacesReadyListener = ipcRenderer.on('main:workspaces-ready', () => {
@@ -342,7 +347,7 @@ const useIpcEvents = () => {
       dispatch(brunoConfigUpdateEvent(val))
     );
 
-    const removeShowPreferencesListener = ipcRenderer.on('main:open-preferences', () => {
+    const openPreferencesTab = () => {
       const state = store.getState();
       const activeWorkspaceUid = state.workspaces?.activeWorkspaceUid;
       const workspaces = state.workspaces?.workspaces;
@@ -360,7 +365,50 @@ const useIpcEvents = () => {
           collectionUid
         })
       );
+    };
+
+    const removeShowPreferencesListener = ipcRenderer.on('main:open-preferences', () => {
+      openPreferencesTab();
     });
+
+    // macOS 菜单快捷键兜底：原生菜单的 key equivalent 正常由 AppKit 在事件到达
+    // webview 之前拦截，这里不会触发；一旦菜单栏没生效（应用未激活、菜单没挂上等），
+    // 按键会落到页面里，由这里执行和点菜单完全相同的动作。非 macOS 不挂（Windows/Linux
+    // 是前端自绘菜单，快捷键走各自组件）。
+    const handleMacMenuShortcut = (event) => {
+      if (!isMacOS() || event.isComposing) return;
+      const { code, altKey, shiftKey, metaKey, ctrlKey } = event;
+      let action = null;
+
+      if (metaKey && ctrlKey && !altKey && !shiftKey && code === 'KeyF') {
+        // 系统全屏快捷键 Ctrl+Cmd+F
+        action = () => ipcRenderer.invoke('renderer:toggle-fullscreen');
+      } else if (metaKey && !ctrlKey) {
+        if (altKey) {
+          if (!shiftKey && code === 'KeyI') action = () => runMenuCommand('toggle-devtools');
+        } else if (code === 'KeyQ' && !shiftKey) {
+          action = requestQuit;
+        } else if (code === 'KeyO' && !shiftKey) {
+          action = () => dispatch(setIsOpeningCollection(true));
+        } else if (code === 'Comma' && !shiftKey) {
+          action = openPreferencesTab;
+        } else if (code === 'Digit0' && !shiftKey) {
+          action = () => runMenuCommand('reset-zoom');
+        } else if (code === 'Equal') {
+          // 同时接受 Cmd+= 与 Cmd+Shift+=（即 Cmd++）
+          action = () => runMenuCommand('zoom-in');
+        } else if (code === 'Minus' && !shiftKey) {
+          action = () => runMenuCommand('zoom-out');
+        }
+      }
+
+      if (!action) return;
+      event.preventDefault();
+      event.stopPropagation();
+      // 长按重复触发只吞掉默认行为，不重复执行动作
+      if (!event.repeat) action();
+    };
+    window.addEventListener('keydown', handleMacMenuShortcut, true);
 
     const removePreferencesUpdatesListener = ipcRenderer.on('main:load-preferences', (val) => {
       dispatch(updatePreferences(val));
@@ -468,6 +516,7 @@ const useIpcEvents = () => {
     });
 
     return () => {
+      window.removeEventListener('keydown', handleMacMenuShortcut, true);
       removeCollectionTreeLoadedListener();
       removeCollectionLoadingStateV2Listener();
       removeBrunoConfigUpdateV2Listener();

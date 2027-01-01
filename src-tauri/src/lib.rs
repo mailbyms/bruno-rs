@@ -341,6 +341,13 @@ pub fn run() {
 
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_title("Bruno RS");
+                // macOS 的菜单快捷键只在应用处于激活态时生效；窗口是在 setup 里才创建的，
+                // 晚于 tao 启动时的激活调用。这里补一次聚焦（macOS 上同时
+                // makeKeyAndOrderFront 并激活应用），否则启动后按菜单快捷键没反应。
+                #[cfg(target_os = "macos")]
+                {
+                    let _ = window.set_focus();
+                }
 
                 // 无系统标题栏后，最大化/全屏状态没有原生视觉反馈，
                 // 必须把窗口事件回推给前端，自定义按钮图标才能跟着切换。
