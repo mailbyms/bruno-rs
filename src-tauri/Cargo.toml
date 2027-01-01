@@ -33,6 +33,7 @@ reqwest.workspace = true
 tracing = "0.1"
 sysinfo = "0.31"
 portable-pty = "0.9"
+tauri-plugin-clipboard-manager = "2"
 
 [features]
 default = []

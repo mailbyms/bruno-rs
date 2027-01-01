@@ -72,7 +72,9 @@ export function SetAsVariableProvider({ children }) {
     }
 
     const payload = getPinnedSelection(editor) || getCodeMirrorSelectionPayload(editor, event);
-    if (!payload) return;
+    // 没有选区时也由菜单接管编辑器的右键：这样 Paste / Select All / Undo 与
+    // 「Set as variable」始终在同一个菜单里，不依赖各 WebView 的默认菜单行为。
+    if (!payload && (!editor || typeof editor.getCursor !== 'function')) return;
 
     event.preventDefault();
     event.stopPropagation();
@@ -85,10 +87,10 @@ export function SetAsVariableProvider({ children }) {
         tabUid: activeTabUidRef.current,
         x: event.clientX,
         y: event.clientY,
-        text: payload.text,
-        from: payload.from,
-        to: payload.to,
-        editable: payload.editable,
+        text: payload?.text || '',
+        from: payload?.from || null,
+        to: payload?.to || null,
+        editable: payload ? payload.editable : !editor.getOption('readOnly'),
         mode,
         editor,
         collection,
@@ -110,6 +112,10 @@ export function SetAsVariableProvider({ children }) {
 
     if (!selectionContainsPoint(domSelection, event.clientX, event.clientY)) return;
 
+    const anchorNode = domSelection.anchorNode;
+    const anchorElement = anchorNode?.nodeType === 1 ? anchorNode : anchorNode?.parentElement;
+    const container = anchorElement?.closest?.('[data-testid="response-tab-content"]') || anchorElement || document.body;
+
     event.preventDefault();
     setVarInfoSuppressed(true);
 
@@ -125,6 +131,7 @@ export function SetAsVariableProvider({ children }) {
         to: null,
         editable: false,
         editor: null,
+        container,
         collection,
         item
       }

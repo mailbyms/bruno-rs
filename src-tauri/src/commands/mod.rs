@@ -1,6 +1,7 @@
 //! IPC 命令：通道名与 Bruno 原版保持一致，便于前端零改动复用。
 //! 参数 camelCase（Tauri 2 IPC 约定）。
 
+pub mod clipboard;
 pub mod cookie;
 pub mod env;
 pub mod files;

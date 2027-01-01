@@ -85,6 +85,7 @@ pub fn run() {
     builder = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
         .manage(state)
         // DevTools：终端 PTY 会话与性能面板监控
         .manage(terminal::TerminalManager::new())
@@ -286,6 +287,9 @@ pub fn run() {
             commands::performance::start_system_monitoring,
             commands::performance::stop_system_monitoring,
             commands::performance::is_system_monitoring_active,
+            // 右键文本菜单：剪贴板读写
+            commands::clipboard::clipboard_read_text,
+            commands::clipboard::clipboard_write_text,
         ])
         .setup(|app| {
             // 主窗口配置统一写在 tauri.conf.json（create:false），这里按平台覆写窗口装饰后再创建：

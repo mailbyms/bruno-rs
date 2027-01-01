@@ -629,6 +629,11 @@ const COMMAND_MAP = {
   },
   'renderer:stop-system-monitoring': { cmd: 'stop_system_monitoring', args: () => ({}) },
   'renderer:is-system-monitoring-active': { cmd: 'is_system_monitoring_active', args: () => ({}) },
+  'renderer:clipboard-read-text': { cmd: 'clipboard_read_text', args: () => ({}) },
+  'renderer:clipboard-write-text': {
+    cmd: 'clipboard_write_text',
+    args: (a) => ({ text: String(a[0] ?? '') })
+  },
 };
 
 // 无需后端实现的通道：返回安全默认值，保证前端流程不中断
