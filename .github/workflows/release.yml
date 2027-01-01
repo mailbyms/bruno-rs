@@ -92,6 +92,9 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Ad-hoc signing for macOS avoids "damaged" errors on Apple Silicon
+          # when no Apple Developer ID certificate is available.
+          APPLE_SIGNING_IDENTITY: ${{ startsWith(matrix.platform, 'macos') && '-' || '' }}
         with:
           tagName: ${{ needs.prepare.outputs.tag }}
           releaseName: "Bruno RS ${{ needs.prepare.outputs.tag }}"
@@ -101,7 +104,7 @@ jobs:
             - **Windows**: `.exe` (NSIS installer) or `.msi`
             - **macOS**: `.dmg` (`aarch64` for Apple Silicon, `x64` for Intel)
 
-            > Builds are currently unsigned. On macOS, right-click the app and choose "Open" if Gatekeeper blocks it.
+            > macOS builds are ad-hoc signed but not notarized. If Gatekeeper blocks the app, right-click it and choose "Open", or allow it in System Settings → Privacy & Security.
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
